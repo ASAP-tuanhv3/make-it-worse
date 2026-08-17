@@ -1,0 +1,6 @@
+std = "roblox"
+
+exclude = [
+    "Packages/**",
+    "src/ReplicatedStorage/Dependencies/**",
+]

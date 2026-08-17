@@ -1,0 +1,12 @@
+.DS_Store
+*.rbxl
+*.rbxlx
+Packages/
+sourcemap.json
+
+# Session logs/state (ephemeral)
+production/session-logs/
+production/session-state/active.md
+
+roblox.yml
+roblox.toml
