@@ -26,6 +26,7 @@ local MutationInfo = require(ReplicatedStorage.Source.MonsterGame.MutationInfo)
 local GameString = require(ReplicatedStorage.Source.MonsterGame.GameString)
 local GameTypes = require(ReplicatedStorage.Source.MonsterGame.GameTypes)
 local AttackVisualsClient = require(ReplicatedStorage.Source.MonsterGame.Client.AttackVisualsClient)
+local StaminaClient = require(ReplicatedStorage.Source.MonsterGame.Client.StaminaClient)
 local CameraDirector = require(ReplicatedStorage.Source.MonsterGame.Client.CameraDirector)
 local UIAnnouncement = require(ReplicatedStorage.Source.UI.UILayers.UIAnnouncement)
 local UIMutationVote = require(ReplicatedStorage.Source.UI.UILayers.UIMutationVote)
@@ -105,6 +106,9 @@ local function updateSpectating(snapshot: GameTypes.GameSnapshotType)
 	local myState = getMyState(snapshot)
 	local isThreatPhase = snapshot.phase == GamePhase.Survival or snapshot.phase == GamePhase.Chamber
 	local shouldSpectate = isThreatPhase and myState ~= nil and myState.isCaptured
+
+	-- Jarred players are anchored: no sprinting, no stamina drain
+	StaminaClient.setSprintAllowed(myState == nil or not myState.isCaptured)
 
 	if not shouldSpectate then
 		stopSpectating()
@@ -302,9 +306,19 @@ function MonsterGameClient.start()
 	UIRunResult.setup(playerGui)
 
 	AttackVisualsClient.start()
+	StaminaClient.start()
 
 	UISurvivalHud.nextSurvivorRequested:Connect(function()
 		cycleSpectateTarget(MonsterGameClient._latestSnapshot)
+	end)
+
+	-- Sprint meter: the stamina simulation drives the HUD, the HUD's touch
+	-- button feeds sprint input back in
+	StaminaClient.changed:Connect(function(fraction: any, isSprinting: any, isExhausted: any)
+		UISurvivalHud.setStamina(fraction :: number, isSprinting :: boolean, isExhausted :: boolean)
+	end)
+	UISurvivalHud.sprintHoldChanged:Connect(function(isHeld: any)
+		StaminaClient.setTouchSprintHeld(isHeld :: boolean)
 	end)
 
 	Network.connectEvent(Network.RemoteEvents.MonsterGameSnapshot, function(snapshot: { [string]: any })

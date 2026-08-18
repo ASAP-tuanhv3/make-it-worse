@@ -22,6 +22,9 @@ local GameString = {
 	LastSurvivorFormat = "%s WAS THE LAST ONE STANDING",
 	OneSurvivorLeft = "ONE SURVIVOR LEFT",
 
+	-- Sprint
+	Sprint = "SPRINT",
+
 	-- Hit + capture feedback
 	HitByFormat = "HIT BY %s",
 	FellOutOfTheLab = "YOU FELL OUT OF THE LAB",

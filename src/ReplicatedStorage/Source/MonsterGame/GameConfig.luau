@@ -47,6 +47,20 @@ local GameConfig = {
 		} :: { [HitCause.EnumType]: number },
 	},
 
+	Stamina = {
+		-- Sprint economy. Walking is deliberately slower than the monster
+		-- (Monster.WalkSpeedStuds = 13) so sprinting is the only way to break
+		-- away, and stamina is what you spend to do it. Rules live in
+		-- MonsterGame/StaminaRules.luau.
+		MaxStamina = 100,
+		WalkSpeedStuds = 10, -- default move speed; below the monster on purpose
+		SprintSpeedStuds = 20, -- hold-to-sprint speed; above the Rocket Legs monster (15.6)
+		DrainPerSecond = 16, -- 6.25s of sprint from a full bar; safe 10-25
+		RegenPerSecond = 25, -- 4s from empty back to full; safe 14-35
+		RegenDelaySeconds = 1, -- pause after sprinting before stamina returns; safe 0.5-2
+		SprintUnlockFraction = 0.3, -- after running dry, sprint returns at this fraction of max; safe 0.15-0.5
+	},
+
 	Lobby = {
 		MinPlayers = 2, -- ready players required on a full server; capped at players present
 		StartCountdownSeconds = 3, -- billboard countdown once the ready check passes
@@ -99,14 +113,14 @@ local GameConfig = {
 	Monster = {
 		-- Chamber hunt (design/gdd/monster-in-chamber.md, ADR-004).
 		WakeCountdownSeconds = 5, -- dread beat between assembly and the hunt; safe 3–10
-		WalkSpeedStuds = 13, -- base chase speed; keep below player 16; safe 8–14
+		WalkSpeedStuds = 13, -- base chase speed; between Stamina.WalkSpeedStuds and SprintSpeedStuds so walkers lose ground and sprinters escape; safe 8-14
 		TurnSpeedDegreesPerSecond = 540, -- heading lerp rate (visual smoothness); safe 240–720
 		RepathSeconds = 0.5, -- BFS repath interval; safe 0.25–1
 		ContactRadiusStuds = 5, -- body-contact hit reach; safe 4–7
 		DoorOpenRadiusStuds = 8, -- closed doors slide open inside this radius; safe 6–12
 		LaserSightRangeStuds = 44, -- line-of-sight gate for the laser; safe 24–60
 		LaserCooldownSeconds = 7, -- safe 5–12
-		RocketSpeedMultiplier = 1.2, -- with Rocket Legs installed (13 × 1.2 = 15.6, still < 16); safe 1.1–1.45
+		RocketSpeedMultiplier = 1.2, -- with Rocket Legs installed (13 x 1.2 = 15.6, still under a 20 sprint); safe 1.1-1.45
 		DashMinRangeStuds = 20, -- minimum clear line before dashing; safe 12–40
 		DashCooldownSeconds = 8, -- safe 6–14
 		BombIntervalSeconds = 6, -- bomb drop cadence while hunting; safe 4–12

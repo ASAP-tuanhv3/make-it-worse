@@ -7,6 +7,7 @@
 	  - installed Mutation icons
 	  - active / captured player counts
 	  - short cause-of-hit text ("HIT BY LASER EYE")
+	  - the sprint stamina meter (plus the touch-only hold-to-sprint button)
 	  - off-screen monster indicator arrow
 	  - "ONE SURVIVOR LEFT" callout
 	  - the Captured overlay with spectate controls
@@ -17,6 +18,7 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
 local Signal = require(ReplicatedStorage.Source.Signal)
@@ -38,12 +40,18 @@ local INTEGRITY_EMPTY_COLOR = Color3.fromRGB(60, 66, 96)
 local HIT_TEXT_COLOR = Color3.fromRGB(255, 110, 90)
 local TIMER_COLOR = Color3.fromRGB(255, 255, 255)
 local WARNING_COLOR = Color3.fromRGB(255, 235, 130)
+local STAMINA_TRACK_COLOR = Color3.fromRGB(40, 44, 66)
+local STAMINA_READY_COLOR = Color3.fromRGB(120, 205, 255)
+local STAMINA_SPRINT_COLOR = Color3.fromRGB(255, 235, 130)
+local STAMINA_EXHAUSTED_COLOR = Color3.fromRGB(255, 110, 90)
+local SPRINT_BUTTON_COLOR = Color3.fromRGB(60, 70, 100)
 local HIT_TEXT_SECONDS = 2
 
 local localPlayer = Players.LocalPlayer :: Player
 
 local UISurvivalHud = {}
 UISurvivalHud.nextSurvivorRequested = Signal.new() :: Signal.ClassType
+UISurvivalHud.sprintHoldChanged = Signal.new() :: Signal.ClassType -- (isHeld: boolean) from the touch button
 UISurvivalHud._screenGui = nil :: ScreenGui?
 UISurvivalHud._timerLabel = nil :: TextLabel?
 UISurvivalHud._integrityIcons = {} :: { Frame }
@@ -55,6 +63,7 @@ UISurvivalHud._capturedPanel = nil :: Frame?
 UISurvivalHud._capturedTitleLabel = nil :: TextLabel?
 UISurvivalHud._spectatingLabel = nil :: TextLabel?
 UISurvivalHud._offscreenArrow = nil :: TextLabel?
+UISurvivalHud._staminaFill = nil :: Frame?
 UISurvivalHud._renderConnection = nil :: RBXScriptConnection?
 UISurvivalHud._timerEndsAtServerTime = 0
 UISurvivalHud._hitToken = 0
@@ -193,6 +202,61 @@ function UISurvivalHud.setup(parent: Instance)
 		strokeColor = Color3.fromRGB(10, 10, 16),
 	})
 	;(UISurvivalHud._offscreenArrow :: TextLabel).Visible = false
+
+	-- Sprint stamina meter (bottom center, above the mobile controls)
+	local staminaTrack = UIBuilder.createFrame({
+		name = "StaminaTrack",
+		parent = screenGui,
+		size = UDim2.new(0.3, 0, 0, 16),
+		position = UDim2.fromScale(0.5, 0.9),
+		anchorPoint = Vector2.new(0.5, 0.5),
+		backgroundColor = STAMINA_TRACK_COLOR,
+		backgroundTransparency = 0.25,
+		cornerRadius = 8,
+	})
+	UISurvivalHud._staminaFill = UIBuilder.createFrame({
+		name = "StaminaFill",
+		parent = staminaTrack,
+		size = UDim2.fromScale(1, 1),
+		position = UDim2.fromScale(0, 0.5),
+		anchorPoint = Vector2.new(0, 0.5),
+		backgroundColor = STAMINA_READY_COLOR,
+		cornerRadius = 8,
+	})
+
+	-- Hold-to-sprint button: touch only (keyboard uses Shift, gamepad L2)
+	if UserInputService.TouchEnabled then
+		local sprintButton = UIBuilder.createButton({
+			name = "SprintButton",
+			parent = screenGui,
+			text = GameString.Sprint,
+			size = UDim2.fromOffset(120, 120),
+			position = UDim2.fromScale(0.97, 0.62),
+			anchorPoint = Vector2.new(1, 0),
+			backgroundColor = SPRINT_BUTTON_COLOR,
+			backgroundTransparency = 0.25,
+			cornerRadius = 60,
+			font = Enum.Font.GothamBlack,
+		}, function()
+			-- Sprint is hold-to-use; the taps are handled by InputBegan/InputEnded
+		end)
+		sprintButton.InputBegan:Connect(function(input: InputObject)
+			if
+				input.UserInputType == Enum.UserInputType.Touch
+				or input.UserInputType == Enum.UserInputType.MouseButton1
+			then
+				UISurvivalHud.sprintHoldChanged:Fire(true)
+			end
+		end)
+		sprintButton.InputEnded:Connect(function(input: InputObject)
+			if
+				input.UserInputType == Enum.UserInputType.Touch
+				or input.UserInputType == Enum.UserInputType.MouseButton1
+			then
+				UISurvivalHud.sprintHoldChanged:Fire(false)
+			end
+		end)
+	end
 
 	-- Captured overlay (bottom): cause, return hint, spectate controls
 	local capturedPanel = UIBuilder.createFrame({
@@ -390,6 +454,27 @@ function UISurvivalHud.updateSnapshot(snapshot: GameTypes.GameSnapshotType)
 			chip.SizeConstraint = Enum.SizeConstraint.RelativeYY
 		end
 	end
+end
+
+--[[
+	Renders the sprint meter. Blue while stamina is available, yellow while
+	sprinting, red once the bar has run dry and sprint is locked out.
+
+	@param fraction -- 0..1 stamina remaining
+	@param isSprinting -- sprinting right now
+	@param isExhausted -- ran dry; sprint refused until the bar recovers
+--]]
+function UISurvivalHud.setStamina(fraction: number, isSprinting: boolean, isExhausted: boolean)
+	local fill = UISurvivalHud._staminaFill
+	if not fill then
+		return
+	end
+
+	fill.Size = UDim2.fromScale(math.clamp(fraction, 0, 1), 1)
+	fill.BackgroundColor3 = if isExhausted
+		then STAMINA_EXHAUSTED_COLOR
+		elseif isSprinting then STAMINA_SPRINT_COLOR
+		else STAMINA_READY_COLOR
 end
 
 -- Short cause-of-hit feedback ("HIT BY LASER EYE")
