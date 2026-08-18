@@ -132,7 +132,7 @@ local function applyContactHits(position: Vector3)
 	for _, player in PlayerStateServer.getActivePlayers() do
 		local root = getCharacterRoot(player)
 		if root and flatDistance(position, root.Position) <= GameConfig.Monster.ContactRadiusStuds then
-			PlayerStateServer.applyHit(player, HitCause.Monster)
+			PlayerStateServer.applyHit(player, HitCause.Monster, position)
 		end
 	end
 end
@@ -161,7 +161,7 @@ local function dropBombAsync()
 		for _, player in PlayerStateServer.getActivePlayers() do
 			local playerRoot = getCharacterRoot(player)
 			if playerRoot and flatDistance(playerRoot.Position, markerPosition) <= GameConfig.BombBelly.MarkerRadiusStuds then
-				PlayerStateServer.applyHit(player, HitCause.BombBelly)
+				PlayerStateServer.applyHit(player, HitCause.BombBelly, markerPosition)
 			end
 		end
 	end
@@ -215,7 +215,7 @@ local function fireLaserAsync(targetPosition: Vector3)
 				if flat.Magnitude <= rangeStuds then
 					local playerAngle = math.atan2(flat.Z, flat.X)
 					if math.abs(normalizeAngle(playerAngle - beamAngle)) <= tolerance then
-						PlayerStateServer.applyHit(player, HitCause.LaserEye)
+						PlayerStateServer.applyHit(player, HitCause.LaserEye, origin)
 					end
 				end
 			end
@@ -267,7 +267,7 @@ local function dashAsync(targetPosition: Vector3)
 		for _, player in PlayerStateServer.getActivePlayers() do
 			local playerRoot = getCharacterRoot(player)
 			if playerRoot and flatDistance(position, playerRoot.Position) <= GameConfig.RocketLegs.HitRadiusStuds then
-				PlayerStateServer.applyHit(player, HitCause.RocketLegs)
+				PlayerStateServer.applyHit(player, HitCause.RocketLegs, position)
 			end
 		end
 		if alpha >= 1 then

@@ -8,6 +8,10 @@
 	readability and pacing — Danger must never turn a hit into a one-shot.
 --]]
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local HitCause = require(ReplicatedStorage.Source.MonsterGame.HitCause)
+
 local GameConfig = {
 	Run = {
 		UseChamberPrototype = true, -- true: lobby -> procedural chamber (ADR-003); false: original arena vote/survive loop
@@ -27,6 +31,20 @@ local GameConfig = {
 		MaxIntegrity = 3,
 		HitProtectionSeconds = 1.25, -- protection window after any valid hit
 		FallYThreshold = -12, -- below this world Y the player has fallen out of the lab
+
+		-- Knockback on a landed hit: the player is launched away from the hit's
+		-- source point (monster body, bomb marker, laser eye, dash lane).
+		-- Falling out of the lab has no source point and never flings.
+		FlingSpeedStuds = 62, -- horizontal launch speed; safe 30-100
+		FlingUpSpeedStuds = 42, -- upward launch speed; safe 20-70
+		FlingServerOwnershipSeconds = 0.75, -- server holds physics ownership this long so the client cannot damp the launch; safe 0.4-1.5
+		FlingDefaultSpeedMultiplier = 1, -- used by any cause missing from the table below
+		FlingSpeedMultiplierByCause = {
+			[HitCause.Monster] = 1, -- body contact: solid shove out of its reach
+			[HitCause.RocketLegs] = 1.45, -- dash: hardest hit in the game
+			[HitCause.BombBelly] = 1.25, -- blast: high pop
+			[HitCause.LaserEye] = 0.8, -- beam: light nudge off the sweep line
+		} :: { [HitCause.EnumType]: number },
 	},
 
 	Lobby = {

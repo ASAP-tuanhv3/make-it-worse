@@ -10,6 +10,8 @@
 	  - At 0 Integrity the player is Captured: moved into a Lab Jar, anchored,
 	    and excluded from all further attack targeting
 	  - Falling out of the arena costs 1 Integrity and returns the player
+	  - Any landed hit with a known source point flings the player away from it
+	    (see computeFlingVelocity); falling has no source point and never flings
 	  - Players can never push or body-block each other (collision group)
 --]]
 
@@ -23,6 +25,7 @@ local Network = require(ReplicatedStorage.Source.Network)
 local Signal = require(ReplicatedStorage.Source.Signal)
 local GameConfig = require(ReplicatedStorage.Source.MonsterGame.GameConfig)
 local HitCause = require(ReplicatedStorage.Source.MonsterGame.HitCause)
+local computeFlingVelocity = require(ReplicatedStorage.Source.MonsterGame.computeFlingVelocity)
 local GameTypes = require(ReplicatedStorage.Source.MonsterGame.GameTypes)
 local ArenaBuilder = require(ServerStorage.Source.MonsterGame.ArenaBuilder)
 
@@ -65,6 +68,14 @@ local function getHumanoidRootPart(player: Player): BasePart?
 		return rootPart
 	end
 	return nil
+end
+
+local function getHumanoid(player: Player): Humanoid?
+	local character = player.Character
+	if not character then
+		return nil
+	end
+	return character:FindFirstChildOfClass("Humanoid")
 end
 
 local function setCharacterCollisionGroup(character: Model)
@@ -117,9 +128,19 @@ function PlayerStateServer.start()
 	end)
 end
 
--- Applies one Integrity of damage. Returns true if the hit landed (i.e. the
--- player was active and unprotected). Captures the player at 0 Integrity.
-function PlayerStateServer.applyHit(player: Player, cause: HitCause.EnumType): boolean
+--[[
+	Applies one Integrity of damage. Returns true if the hit landed (i.e. the
+	player was active and unprotected). Captures the player at 0 Integrity.
+
+	@param sourcePosition -- world point the hit came from (monster body, bomb
+		marker, laser eye, dash lane). When given, a surviving player is flung
+		away from it. Omit for sourceless hits such as falling out of the lab.
+--]]
+function PlayerStateServer.applyHit(
+	player: Player,
+	cause: HitCause.EnumType,
+	sourcePosition: Vector3?
+): boolean
 	local record = getOrCreateRecord(player)
 
 	if record.capturedByCause ~= nil then
@@ -139,11 +160,49 @@ function PlayerStateServer.applyHit(player: Player, cause: HitCause.EnumType): b
 	})
 
 	if record.integrity <= 0 then
+		-- Captured players are teleported into a jar and anchored, so no fling
 		PlayerStateServer._capture(player, cause)
+	elseif sourcePosition then
+		PlayerStateServer._fling(player, cause, sourcePosition)
 	end
 
 	PlayerStateServer.stateChanged:Fire()
 	return true
+end
+
+--[[
+	Launches a surviving player away from a hit's source point.
+
+	The server takes physics ownership of the character for a moment: without it
+	the owning client keeps simulating from its own state and damps the launch
+	away before it replicates. Ownership goes back to automatic once the fling
+	has played out.
+--]]
+function PlayerStateServer._fling(player: Player, cause: HitCause.EnumType, sourcePosition: Vector3)
+	local rootPart = getHumanoidRootPart(player)
+	if not rootPart or rootPart.Anchored then
+		return
+	end
+
+	local humanoid = getHumanoid(player)
+	if humanoid then
+		-- Unstick from the floor so the horizontal launch is not eaten by the
+		-- humanoid's ground controller
+		humanoid:ChangeState(Enum.HumanoidStateType.Freefall)
+	end
+
+	local velocity = computeFlingVelocity(cause, sourcePosition, rootPart.Position, rootPart.CFrame.LookVector)
+
+	if not rootPart:IsGrounded() then
+		rootPart:SetNetworkOwner(nil)
+	end
+	rootPart.AssemblyLinearVelocity = velocity
+
+	task.delay(GameConfig.Player.FlingServerOwnershipSeconds, function()
+		if rootPart.Parent ~= nil and not rootPart.Anchored and not rootPart:IsGrounded() then
+			rootPart:SetNetworkOwnershipAuto()
+		end
+	end)
 end
 
 function PlayerStateServer._capture(player: Player, cause: HitCause.EnumType)

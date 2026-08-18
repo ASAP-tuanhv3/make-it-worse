@@ -118,7 +118,7 @@ function BombBellyAttack.runAsync(_isFirstExposure: boolean)
 			local flatDistance = (getFlatPosition(rootPart.Position) - markerPosition).Magnitude
 			local isNearGround = rootPart.Position.Y <= EXPLOSION_MAX_HEIGHT_STUDS
 			if flatDistance <= config.MarkerRadiusStuds and isNearGround then
-				PlayerStateServer.applyHit(player, HitCause.BombBelly)
+				PlayerStateServer.applyHit(player, HitCause.BombBelly, markerPosition)
 				break
 			end
 		end

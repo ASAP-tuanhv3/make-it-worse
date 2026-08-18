@@ -103,7 +103,7 @@ function RocketLegsAttack.runAsync(_isFirstExposure: boolean)
 
 			local flatDistance = (getFlatPosition(playerRoot.Position) - monsterCenter).Magnitude
 			if flatDistance <= config.HitRadiusStuds then
-				if PlayerStateServer.applyHit(player, HitCause.RocketLegs) then
+				if PlayerStateServer.applyHit(player, HitCause.RocketLegs, monsterCenter) then
 					hitPlayers[player] = true
 				end
 			end

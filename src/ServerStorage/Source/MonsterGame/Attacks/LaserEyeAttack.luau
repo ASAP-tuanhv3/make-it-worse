@@ -123,7 +123,7 @@ function LaserEyeAttack.runAsync(isFirstExposure: boolean)
 
 			local playerAngle = math.atan2(toPlayer.Unit.X, toPlayer.Unit.Z)
 			if isAngleInSweptArc(playerAngle, previousAngle, currentAngle, tolerance) then
-				if PlayerStateServer.applyHit(player, HitCause.LaserEye) then
+				if PlayerStateServer.applyHit(player, HitCause.LaserEye, origin) then
 					hitPlayers[player] = true
 				end
 			end
