@@ -31,10 +31,14 @@ export type VoteOptionType = {
 }
 
 export type ChamberStateType = {
+	chamberIndex: number, -- which chamber of the chain is active (1-based)
+	chamberTotal: number,
 	relaysPressed: number,
 	relayTotal: number,
 	exitUnlocked: boolean,
 	cleared: boolean,
+	wakeAtServerTime: number?, -- countdown target while the monster is waking
+	monsterAwake: boolean, -- true once the hunt has begun
 }
 
 export type GameSnapshotType = {

@@ -33,7 +33,9 @@ local GameTypes = require(ReplicatedStorage.Source.MonsterGame.GameTypes)
 local getNextAttackId = require(ReplicatedStorage.Source.MonsterGame.getNextAttackId)
 local ArenaBuilder = require(ServerStorage.Source.MonsterGame.ArenaBuilder)
 local ChamberBuilder = require(ServerStorage.Source.MonsterGame.ChamberBuilder)
+local ChamberMonsterServer = require(ServerStorage.Source.MonsterGame.ChamberMonsterServer)
 local ChamberServer = require(ServerStorage.Source.MonsterGame.ChamberServer)
+local HorrorLighting = require(ServerStorage.Source.MonsterGame.HorrorLighting)
 local LobbyBuilder = require(ServerStorage.Source.MonsterGame.LobbyBuilder)
 local LobbyServer = require(ServerStorage.Source.MonsterGame.LobbyServer)
 local MonsterRig = require(ServerStorage.Source.MonsterGame.MonsterRig)
@@ -309,15 +311,91 @@ local function resetForNewRun()
 	GameLoopServer._runDurationSeconds = nil
 end
 
--- One procedural chamber run (ADR-003): generate + build a fresh chamber,
--- teleport everyone to its entrance, play until the exit is escaped or the
--- server empties, then tear the chamber down.
-local function runChamberOnceAsync()
-	ChamberServer.prepare(rng:NextInteger(1, 2 ^ 30))
-	setPhase(GamePhase.Chamber, 0)
-	teleportAllCharacters(ChamberBuilder.getNextSpawnCFrame)
-	ChamberServer.playAsync()
-	ChamberServer.cleanup()
+-- Mutations not yet installed, Bomb Belly offered first (brief's round-2
+-- rule generalized). Two or more -> a vote; exactly one -> auto-attach.
+local function getUninstalledMutations(): { MutationId.EnumType }
+	local installed: { [MutationId.EnumType]: boolean } = {}
+	for _, id in getInstalledIds() do
+		installed[id] = true
+	end
+	local uninstalled: { MutationId.EnumType } = {}
+	for _, id in { MutationId.BombBelly, MutationId.LaserEye, MutationId.RocketLegs } do
+		if not installed[id] then
+			table.insert(uninstalled, id)
+		end
+	end
+	return uninstalled
+end
+
+-- The full chamber run (ADR-003 + ADR-004): per chamber, the monster waits
+-- dormant while the group votes a mutation onto it (the last one
+-- auto-attaches), then a wake countdown releases the hunt. Clearing every
+-- chamber wins; all players captured fails. Returns false only when the
+-- server emptied mid-run (no result should be shown).
+local function runChamberArcAsync(): boolean
+	GameLoopServer._runStartClock = os.clock()
+	local chamberTotal = GameConfig.Chamber.ChamberCount
+
+	local runFailed = false
+	local allCapturedConnection = PlayerStateServer.allPlayersCaptured:Connect(function()
+		runFailed = true
+	end)
+	local runCleared = true
+
+	for chamberIndex = 1, chamberTotal do
+		GameLoopServer._roundIndex = chamberIndex
+		ChamberServer.prepare(rng:NextInteger(1, 2 ^ 30), chamberIndex, chamberTotal)
+		ChamberMonsterServer.placeDormant(ChamberServer.getPlan(), ChamberServer.getHandles())
+		if chamberIndex == 1 then
+			setPhase(GamePhase.Chamber, 0)
+		else
+			broadcastSnapshot() -- same phase; pushes the new chamber's state
+		end
+		teleportAllCharacters(ChamberBuilder.getNextSpawnCFrame)
+		task.wait(GameConfig.Chamber.EntryBeatSeconds)
+
+		-- Vote a new part onto the dormant monster (chamber 1: Laser vs
+		-- Rocket; later: Bomb vs the unchosen; last remaining auto-attaches).
+		local uninstalled = getUninstalledMutations()
+		if #uninstalled >= 2 then
+			local options: { MutationId.EnumType } = if chamberIndex == 1
+				then { MutationId.LaserEye, MutationId.RocketLegs }
+				else uninstalled
+			local winner, contributors = runVoteAsync(options)
+			runAssemblyAsync(winner, contributors)
+		elseif #uninstalled == 1 then
+			runAssemblyAsync(uninstalled[1], {}) -- "THE LAB MADE IT WORSE"
+		end
+
+		-- Wake countdown, then the hunt.
+		ChamberServer.setWakeCountdown(Workspace:GetServerTimeNow() + GameConfig.Monster.WakeCountdownSeconds)
+		setPhase(GamePhase.Chamber, GameConfig.Monster.WakeCountdownSeconds)
+		task.wait(GameConfig.Monster.WakeCountdownSeconds)
+		ChamberServer.setMonsterAwake()
+		ChamberMonsterServer.release()
+
+		local cleared = ChamberServer.playAsync(function()
+			return runFailed
+		end)
+		ChamberMonsterServer.stop()
+		ChamberServer.cleanup()
+
+		if runFailed then
+			runCleared = false
+			break
+		end
+		if not cleared or not anyPlayersPresent() then
+			allCapturedConnection:Disconnect()
+			return false -- server emptied mid-run
+		end
+		PlayerStateServer.releaseAndRestoreAll()
+	end
+
+	allCapturedConnection:Disconnect()
+	PlayerStateServer.releaseAndRestoreAll()
+	teleportAllCharacters(LobbyBuilder.getNextSpawnCFrame)
+	showResult(runCleared)
+	return true
 end
 
 -- One complete run. Returns false if the server emptied mid-run.
@@ -370,6 +448,7 @@ end
 function GameLoopServer.start()
 	Players.CharacterAutoLoads = false
 
+	HorrorLighting.apply()
 	ArenaBuilder.build()
 	LobbyBuilder.build()
 	MonsterRig.build(ArenaBuilder.getContainmentCFrame())
@@ -404,7 +483,10 @@ function GameLoopServer.start()
 			LobbyServer.waitForStartAsync()
 
 			if GameConfig.Run.UseChamberPrototype then
-				runChamberOnceAsync()
+				local runCompleted = runChamberArcAsync()
+				if runCompleted and anyPlayersPresent() then
+					GameLoopServer._playAgainRequested:Wait()
+				end
 			else
 				teleportAllCharacters(ArenaBuilder.getNextSpawnCFrame)
 				local runCompleted = runOnceAsync()

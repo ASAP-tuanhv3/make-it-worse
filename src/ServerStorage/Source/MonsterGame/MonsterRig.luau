@@ -18,6 +18,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 local Workspace = game:GetService("Workspace")
 
+local GameConfig = require(ReplicatedStorage.Source.MonsterGame.GameConfig)
 local MutationId = require(ReplicatedStorage.Source.MonsterGame.MutationId)
 local ArenaObjectName = require(ReplicatedStorage.Source.MonsterGame.ArenaObjectName)
 local weldParts = require(ReplicatedStorage.Source.Utility.weldParts)
@@ -116,6 +117,16 @@ function MonsterRig.build(homeCFrame: CFrame)
 		size = Vector3.new(7, 6, 5),
 		offset = CFrame.new(0, 5, 0),
 	})
+
+	-- Dim red aura: in the darkened chambers its glow rounds corners and
+	-- bleeds under doors before the monster itself is visible.
+	local auraConfig = GameConfig.Lighting
+	local aura = Instance.new("PointLight")
+	aura.Color = Color3.fromRGB(auraConfig.MonsterGlowRGB[1], auraConfig.MonsterGlowRGB[2], auraConfig.MonsterGlowRGB[3])
+	aura.Brightness = auraConfig.MonsterGlowBrightness
+	aura.Range = auraConfig.MonsterGlowRange
+	aura.Shadows = false
+	aura.Parent = MonsterRig._body
 	createMonsterPart({
 		name = "Belly",
 		size = Vector3.new(4.4, 3.6, 0.6),

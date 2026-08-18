@@ -30,6 +30,7 @@ local POLL_SECONDS = 0.25
 local ChamberServer = {}
 ChamberServer.stateChanged = Signal.new() :: Signal.ClassType
 ChamberServer._state = nil :: GameTypes.ChamberStateType?
+ChamberServer._plan = nil :: ChamberPlanner.ChamberPlan?
 ChamberServer._handles = nil :: ChamberBuilder.ChamberHandles?
 ChamberServer._connections = {} :: { RBXScriptConnection }
 
@@ -44,26 +45,61 @@ function ChamberServer.buildChamberState(): GameTypes.ChamberStateType?
 		return nil
 	end
 	return {
+		chamberIndex = state.chamberIndex,
+		chamberTotal = state.chamberTotal,
 		relaysPressed = state.relaysPressed,
 		relayTotal = state.relayTotal,
 		exitUnlocked = state.exitUnlocked,
 		cleared = state.cleared,
+		wakeAtServerTime = state.wakeAtServerTime,
+		monsterAwake = state.monsterAwake,
 	}
 end
 
---- Generate a plan for the seed and build the chamber world. Call before
---- teleporting players in; playAsync() runs the actual round.
-function ChamberServer.prepare(seed: number)
+--- The active chamber's plan (for the monster's nav grid).
+function ChamberServer.getPlan(): ChamberPlanner.ChamberPlan
+	return assert(ChamberServer._plan, "ChamberServer.getPlan() without prepare()")
+end
+
+--- The active chamber's built handles (doors, exit, spawn pads).
+function ChamberServer.getHandles(): ChamberBuilder.ChamberHandles
+	return assert(ChamberServer._handles, "ChamberServer.getHandles() without prepare()")
+end
+
+--- Mark the wake countdown target so clients can announce it.
+function ChamberServer.setWakeCountdown(wakeAtServerTime: number)
+	local state = assert(ChamberServer._state, "ChamberServer.setWakeCountdown() without prepare()")
+	state.wakeAtServerTime = wakeAtServerTime
+	fireStateChanged()
+end
+
+--- Mark the monster as hunting (announced as "RUN.").
+function ChamberServer.setMonsterAwake()
+	local state = assert(ChamberServer._state, "ChamberServer.setMonsterAwake() without prepare()")
+	state.wakeAtServerTime = nil
+	state.monsterAwake = true
+	fireStateChanged()
+end
+
+--- Generate a plan for the seed and build chamber `chamberIndex` of
+--- `chamberTotal`. Call before teleporting players in; playAsync() runs the
+--- actual round.
+function ChamberServer.prepare(seed: number, chamberIndex: number, chamberTotal: number)
 	assert(not ChamberServer._state, "ChamberServer.prepare() called while a chamber is active")
 
 	local plan = ChamberPlanner.generate(seed)
 	local handles = ChamberBuilder.build(plan)
+	ChamberServer._plan = plan
 	ChamberServer._handles = handles
 	ChamberServer._state = {
+		chamberIndex = chamberIndex,
+		chamberTotal = chamberTotal,
 		relaysPressed = 0,
 		relayTotal = #handles.relays,
 		exitUnlocked = false,
 		cleared = false,
+		wakeAtServerTime = nil,
+		monsterAwake = false,
 	}
 
 	for _, door in handles.doors do
@@ -111,12 +147,16 @@ function ChamberServer.prepare(seed: number)
 end
 
 --- Runs the chamber round: yields until a player escapes through the exit
---- (true) or the server empties (false). Holds a short cleared beat so the
---- "CHAMBER CLEARED" announcement lands before the lobby return.
-function ChamberServer.playAsync(): boolean
+--- (true), the server empties, or shouldAbort returns true (both false).
+--- Holds a short cleared beat so the "CHAMBER CLEARED" announcement lands
+--- before the transition.
+function ChamberServer.playAsync(shouldAbort: (() -> boolean)?): boolean
 	local state = assert(ChamberServer._state, "ChamberServer.playAsync() without prepare()")
 
 	while not state.cleared and #Players:GetPlayers() > 0 do
+		if shouldAbort and shouldAbort() then
+			return false
+		end
 		task.wait(POLL_SECONDS)
 	end
 
@@ -133,6 +173,7 @@ function ChamberServer.cleanup()
 		connection:Disconnect()
 	end
 	table.clear(ChamberServer._connections)
+	ChamberServer._plan = nil
 	ChamberServer._handles = nil
 	ChamberServer._state = nil
 	ChamberBuilder.destroy()

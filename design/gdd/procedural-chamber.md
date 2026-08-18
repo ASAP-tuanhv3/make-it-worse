@@ -48,8 +48,19 @@ stalks these halls.
   pressed, the server announces `EXIT UNLOCKED`, the status light turns
   green, and the door slides open permanently.
 - A trigger volume just past the exit door completes the chamber when any
-  player's character touches it. v1: completion ends the run and returns
-  everyone to the lobby. (Chambers 2–3 chain here in a later version.)
+  player's character touches it.
+- **Chamber chain:** a run consists of `ChamberCount = 3` chambers played in
+  sequence, all with identical config but a fresh random seed each (no two
+  chambers alike). Clearing chamber *i* tears it down and builds chamber
+  *i+1* on the same footprint; players are teleported to its entrance.
+  Banners announce `CHAMBER n/3` on entry, `CHAMBER n/3 CLEARED` per clear,
+  and `ALL CHAMBERS CLEARED` after the last, which returns everyone to the
+  lobby. Escalating difficulty is deliberately deferred to a tuning pass.
+- **Way-finding:** unpressed relays glow red through walls (Roblox Highlight,
+  AlwaysOnTop, on the relay unit Model); the glow is removed on press. When
+  the exit unlocks, the exit assembly (door + frame + light Model) glows
+  green through walls until the chamber ends. Highlights must adorn opaque
+  geometry — a Highlight never renders on fully transparent parts.
 - Any player who falls out of bounds (below `FallYThreshold`) is returned to
   the entrance room spawn pads (no Integrity system is active in v1).
 
@@ -107,8 +118,8 @@ minutes with exploration, matching the medium-scale target.
   first press, ignores the rest (relay already green); the count increments
   exactly once.
 - **Player leaves mid-chamber:** nothing special; remaining players continue.
-  If *all* players leave, GameLoop's existing empty-server handling resets to
-  Waiting and the chamber folder is destroyed.
+  If *all* players leave, the chamber chain aborts: the current chamber is
+  destroyed and the loop resets to Waiting (no later chambers are built).
 - **Player joins mid-chamber:** spawned at the chamber entrance pads (via
   CharacterSpawner phase check), sees current relay count on next
   announcement.
@@ -144,6 +155,7 @@ All in `GameConfig.Chamber`. Safe ranges preserve generation validity.
 
 | Knob | Default | Safe range | Affects |
 |---|---|---|---|
+| `ChamberCount` | 3 | 1–5 | Chambers chained per run / run length |
 | `FootprintStuds` | 240 | 160–400 | Overall size / clear time |
 | `CellStuds` | 4 | 4 (fixed) | Grid resolution |
 | `LeafMinCells` | 12 | 10–16 | Smallest room scale |

@@ -269,11 +269,11 @@ function UISurvivalHud._startRenderLoop()
 		return
 	end
 	UISurvivalHud._renderConnection = RunService.RenderStepped:Connect(function()
-		-- Timer countdown
+		-- Timer countdown; untimed phases (chamber hunt) show no number
 		local timerLabel = UISurvivalHud._timerLabel
 		if timerLabel then
 			local remaining = math.max(0, UISurvivalHud._timerEndsAtServerTime - Workspace:GetServerTimeNow())
-			timerLabel.Text = tostring(math.ceil(remaining))
+			timerLabel.Text = if remaining > 0 then tostring(math.ceil(remaining)) else ""
 		end
 
 		UISurvivalHud._updateOffscreenArrow()

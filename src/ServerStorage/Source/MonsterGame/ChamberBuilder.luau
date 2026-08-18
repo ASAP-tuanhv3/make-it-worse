@@ -23,10 +23,12 @@ local ChamberPlanner = require(ReplicatedStorage.Source.MonsterGame.ChamberPlann
 local GameConfig = require(ReplicatedStorage.Source.MonsterGame.GameConfig)
 local GameString = require(ReplicatedStorage.Source.MonsterGame.GameString)
 
-local FLOOR_COLOR = Color3.fromRGB(88, 92, 102)
-local WALL_COLOR = Color3.fromRGB(58, 64, 78)
-local CEILING_COLOR = Color3.fromRGB(44, 48, 58)
-local HALL_CEILING_COLOR = Color3.fromRGB(52, 58, 74)
+-- Lobby-matched horror palette (see LobbyBuilder): near-black albedo so the
+-- tonemapper cannot wash rooms back to gray; lamps and neon carry the scene.
+local FLOOR_COLOR = Color3.fromRGB(44, 47, 52)
+local WALL_COLOR = Color3.fromRGB(38, 40, 45)
+local CEILING_COLOR = Color3.fromRGB(30, 32, 36)
+local HALL_CEILING_COLOR = Color3.fromRGB(34, 38, 46)
 local DOOR_COLOR = Color3.fromRGB(140, 118, 76)
 local DOOR_FRAME_COLOR = Color3.fromRGB(38, 42, 52)
 local RELAY_BASE_COLOR = Color3.fromRGB(34, 38, 46)
@@ -36,12 +38,11 @@ local EXIT_DOOR_COLOR = Color3.fromRGB(120, 36, 36)
 local EXIT_LOCKED_LIGHT_COLOR = Color3.fromRGB(255, 70, 70)
 local EXIT_UNLOCKED_LIGHT_COLOR = Color3.fromRGB(90, 255, 140)
 local SPAWN_PAD_COLOR = Color3.fromRGB(110, 200, 130)
-local LAMP_COLOR = Color3.fromRGB(255, 236, 190)
+local LAMP_COLOR = Color3.fromRGB(255, 190, 120) -- lobby-warm amber
 
 local DOOR_THICKNESS = 1
 local DOOR_PROMPT_DISTANCE = 10
 local RELAY_PROMPT_DISTANCE = 8
-local LAMP_BRIGHTNESS = 0.9
 
 export type DoorHandle = {
 	part: Part,
@@ -156,7 +157,7 @@ local function mergeRects(mask: { { boolean } }, gridCells: number): { ChamberPl
 	return rects
 end
 
-local function addLamp(parent: Instance, position: Vector3, rangeStuds: number)
+local function addLamp(parent: Instance, position: Vector3, rangeStuds: number): PointLight
 	local lamp = createPart({
 		name = "ChamberLamp",
 		size = Vector3.new(2, 0.4, 2),
@@ -167,10 +168,27 @@ local function addLamp(parent: Instance, position: Vector3, rangeStuds: number)
 	}, parent)
 	local light = Instance.new("PointLight")
 	light.Color = LAMP_COLOR
-	light.Brightness = LAMP_BRIGHTNESS
-	light.Range = rangeStuds
+	light.Brightness = GameConfig.Lighting.LampBrightness
+	light.Range = rangeStuds * GameConfig.Lighting.LampRangeScale
 	light.Shadows = false
 	light.Parent = lamp
+	return light
+end
+
+-- Unsteady industrial light: every beat a few lamps drift or gutter, so the
+-- chamber never feels statically lit. Ends itself when the folder is gone.
+local function startLampFlicker(folder: Folder, lampLights: { PointLight })
+	task.spawn(function()
+		local flickerRng = Random.new()
+		while folder.Parent do
+			for _, light in lampLights do
+				if flickerRng:NextNumber() < 0.2 then
+					light.Brightness = GameConfig.Lighting.LampBrightness * flickerRng:NextNumber(0.4, 1.25)
+				end
+			end
+			task.wait(0.18)
+		end
+	end)
 end
 
 -- The alcove carved behind the exit door: the two cells past the exit cell,
@@ -336,9 +354,11 @@ function ChamberBuilder.build(plan: ChamberPlanner.ChamberPlan): ChamberHandles
 			size = Vector3.new(size.X, wallHeight, size.Z),
 			cframe = CFrame.new(center + Vector3.new(0, wallHeight / 2, 0)),
 			color = WALL_COLOR,
-			material = Enum.Material.Concrete,
+			material = Enum.Material.CorrodedMetal,
 		}, folder)
 	end
+
+	local lampLights: { PointLight } = {}
 
 	-- Room ceilings + lamps; halls get a raised ceiling with clerestory bands.
 	local inRoom: { { boolean } } = {}
@@ -374,10 +394,9 @@ function ChamberBuilder.build(plan: ChamberPlanner.ChamberPlan): ChamberHandles
 				}, folder)
 			end
 		end
-		addLamp(
-			folder,
-			center + Vector3.new(0, ceilingHeight - 0.7, 0),
-			math.max(size.X, size.Z) * 1.2
+		table.insert(
+			lampLights,
+			addLamp(folder, center + Vector3.new(0, ceilingHeight - 0.7, 0), math.max(size.X, size.Z) * 1.2)
 		)
 		for y = room.rect.y, room.rect.y + room.rect.h - 1 do
 			for x = room.rect.x, room.rect.x + room.rect.w - 1 do
@@ -403,8 +422,12 @@ function ChamberBuilder.build(plan: ChamberPlanner.ChamberPlan): ChamberHandles
 			color = CEILING_COLOR,
 			material = Enum.Material.Concrete,
 		}, folder)
-		addLamp(folder, center + Vector3.new(0, wallHeight - 0.7, 0), math.max(size.X, size.Z) * 1.1)
+		table.insert(
+			lampLights,
+			addLamp(folder, center + Vector3.new(0, wallHeight - 0.7, 0), math.max(size.X, size.Z) * 1.1)
+		)
 	end
+	startLampFlicker(folder, lampLights)
 
 	-- Interior doors.
 	local doors: { DoorHandle } = {}
@@ -533,6 +556,22 @@ end
 
 function ChamberBuilder.isBuilt(): boolean
 	return ChamberBuilder._handles ~= nil
+end
+
+--- Floor-level world position of a grid cell's center.
+function ChamberBuilder.cellToWorld(plan: ChamberPlanner.ChamberPlan, cell: ChamberPlanner.Cell): Vector3
+	return cellCenter(plan, cell.x, cell.y)
+end
+
+--- Grid cell containing a world position (clamped to the grid).
+function ChamberBuilder.worldToCell(plan: ChamberPlanner.ChamberPlan, position: Vector3): ChamberPlanner.Cell
+	local half = plan.gridCells * plan.cellStuds / 2
+	local x = math.floor((position.X + half) / plan.cellStuds) + 1
+	local y = math.floor((position.Z - GameConfig.Chamber.CenterZOffsetStuds + half) / plan.cellStuds) + 1
+	return {
+		x = math.clamp(x, 1, plan.gridCells),
+		y = math.clamp(y, 1, plan.gridCells),
+	}
 end
 
 --- Round-robin spawn pad in the entrance room (used by CharacterSpawner).

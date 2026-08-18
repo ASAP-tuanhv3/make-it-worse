@@ -4,18 +4,15 @@
         "$className": "DataModel",
         "Lighting": {
             "$properties": {
-                "Ambient": [1.0, 1.0, 1.0],
+                "Ambient": [0.055, 0.055, 0.075],
                 "Brightness": 0.0,
-                "EnvironmentDiffuseScale": 0.5,
-                "EnvironmentSpecularScale": 0.5,
+                "EnvironmentDiffuseScale": 0.2,
+                "EnvironmentSpecularScale": 0.2,
                 "GlobalShadows": true,
-                "LightingStyle": "Soft",
-                "OutdoorAmbient": [
-                    0.27450981736183167, 0.27450981736183167,
-                    0.27450981736183167
-                ],
+                "LightingStyle": "Realistic",
+                "OutdoorAmbient": [0.03, 0.03, 0.05],
                 "Technology": "Future",
-                "TimeOfDay": "14:30:00"
+                "TimeOfDay": "00:00:00"
             },
             "$ignoreUnknownInstances": true,
             "$path": "src/Lighting"

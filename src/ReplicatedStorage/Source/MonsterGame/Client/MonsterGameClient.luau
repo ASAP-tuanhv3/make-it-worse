@@ -14,6 +14,7 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
 
 local Network = require(ReplicatedStorage.Source.Network)
 local UIHandler = require(ReplicatedStorage.Source.UI.UIHandler)
@@ -41,6 +42,9 @@ MonsterGameClient._latestSnapshot = nil :: GameTypes.GameSnapshotType?
 MonsterGameClient._lastChamberState = nil :: GameTypes.ChamberStateType?
 
 local function getCauseDisplayName(cause: string): string
+	if cause == HitCause.Monster then
+		return GameString.TheMonster
+	end
 	local info = MutationInfo[cause :: any]
 	if info then
 		return info.displayName
@@ -99,7 +103,8 @@ end
 
 local function updateSpectating(snapshot: GameTypes.GameSnapshotType)
 	local myState = getMyState(snapshot)
-	local shouldSpectate = snapshot.phase == GamePhase.Survival and myState ~= nil and myState.isCaptured
+	local isThreatPhase = snapshot.phase == GamePhase.Survival or snapshot.phase == GamePhase.Chamber
+	local shouldSpectate = isThreatPhase and myState ~= nil and myState.isCaptured
 
 	if not shouldSpectate then
 		stopSpectating()
@@ -173,8 +178,21 @@ local function onPhaseChanged(snapshot: GameTypes.GameSnapshotType)
 	elseif phase == GamePhase.Chamber then
 		stopSpectating()
 		CameraDirector.restore()
-		MonsterGameClient._lastChamberState = nil
-		UIAnnouncement.showBanner(GameString.FindTheRelays, "", 4)
+		UIHandler.show(UILayerId.SurvivalHud)
+		UISurvivalHud.updateSnapshot(snapshot)
+		MonsterGameClient._lastChamberState = snapshot.chamber
+		local chamber = snapshot.chamber
+		if chamber and chamber.wakeAtServerTime then
+			-- Re-entering Chamber after the assembly reveal: the wake countdown.
+			local remaining = math.max(1, math.ceil(chamber.wakeAtServerTime - Workspace:GetServerTimeNow()))
+			UIAnnouncement.showBanner(string.format(GameString.MonsterWakesFormat, remaining), "", remaining)
+		elseif chamber and not chamber.monsterAwake then
+			local title = string.format(GameString.ChamberEnterFormat, chamber.chamberIndex, chamber.chamberTotal)
+			UIAnnouncement.showBanner(title, GameString.FindTheRelays, 4)
+		else
+			-- Mid-hunt late join, or no chamber state yet: straight to the objective.
+			UIAnnouncement.showBanner(GameString.FindTheRelays, "", 4)
+		end
 	elseif phase == GamePhase.Intro then
 		stopSpectating()
 		CameraDirector.restore()
@@ -218,8 +236,19 @@ local function updateChamberAnnouncements(snapshot: GameTypes.GameSnapshotType)
 	local previous = MonsterGameClient._lastChamberState
 	MonsterGameClient._lastChamberState = chamber
 
-	if chamber.cleared and (not previous or not previous.cleared) then
-		UIAnnouncement.showBanner(GameString.ChamberCleared, "", 3)
+	if previous and chamber.chamberIndex ~= previous.chamberIndex then
+		local title = string.format(GameString.ChamberEnterFormat, chamber.chamberIndex, chamber.chamberTotal)
+		UIAnnouncement.showBanner(title, GameString.FindTheRelays, 4)
+	elseif chamber.monsterAwake and (not previous or not previous.monsterAwake) then
+		UIAnnouncement.showBanner(GameString.MonsterAwake, "", 2.5)
+	elseif chamber.wakeAtServerTime and (not previous or not previous.wakeAtServerTime) then
+		local remaining = math.max(1, math.ceil(chamber.wakeAtServerTime - Workspace:GetServerTimeNow()))
+		UIAnnouncement.showBanner(string.format(GameString.MonsterWakesFormat, remaining), "", remaining)
+	elseif chamber.cleared and (not previous or not previous.cleared) then
+		local title = if chamber.chamberIndex >= chamber.chamberTotal
+			then GameString.AllChambersCleared
+			else string.format(GameString.ChamberClearedFormat, chamber.chamberIndex, chamber.chamberTotal)
+		UIAnnouncement.showBanner(title, "", 3)
 	elseif chamber.exitUnlocked and (not previous or not previous.exitUnlocked) then
 		UIAnnouncement.showBanner(GameString.ExitUnlocked, "", 4)
 	elseif previous and chamber.relaysPressed > previous.relaysPressed then
@@ -240,6 +269,8 @@ local function onSnapshot(snapshot: GameTypes.GameSnapshotType)
 	-- Continuous updates within a phase
 	if snapshot.phase == GamePhase.Chamber then
 		updateChamberAnnouncements(snapshot)
+		UISurvivalHud.updateSnapshot(snapshot)
+		updateSpectating(snapshot)
 	elseif snapshot.phase == GamePhase.Vote then
 		UIMutationVote.updateVotes(snapshot)
 	elseif snapshot.phase == GamePhase.Survival then

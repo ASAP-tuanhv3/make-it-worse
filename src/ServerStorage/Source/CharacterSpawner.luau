@@ -48,13 +48,13 @@ function CharacterSpawner.spawnCharacter(player: Player)
 		return
 	end
 
-	-- No run in progress -> the underground lobby; chamber run -> the chamber
-	-- entrance; otherwise straight into the Test Lab so mid-run respawns and
-	-- late joiners land in the action.
+	-- No run in progress -> the underground lobby; a built chamber (its Vote
+	-- and Assembly beats included) -> the chamber entrance; otherwise the
+	-- Test Lab so arena-mode respawns and late joiners land in the action.
 	local phase = GameLoopServer.getPhase()
 	if phase == GamePhase.Waiting and LobbyBuilder.isBuilt() then
 		character:PivotTo(LobbyBuilder.getNextSpawnCFrame())
-	elseif phase == GamePhase.Chamber and ChamberBuilder.isBuilt() then
+	elseif ChamberBuilder.isBuilt() and phase ~= GamePhase.Result then
 		character:PivotTo(ChamberBuilder.getNextSpawnCFrame())
 	elseif ArenaBuilder.isBuilt() then
 		character:PivotTo(ArenaBuilder.getNextSpawnCFrame())

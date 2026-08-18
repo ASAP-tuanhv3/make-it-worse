@@ -39,6 +39,8 @@ local GameConfig = {
 
 	Chamber = {
 		-- Procedural RE2-style chamber (design/gdd/procedural-chamber.md, ADR-003).
+		ChamberCount = 3, -- chambers chained per run (fresh layout each); safe 1–5
+		EntryBeatSeconds = 1.5, -- beat after teleporting in, before the vote opens; safe 1–3
 		FootprintStuds = 240, -- square chamber footprint; safe 160–400
 		CellStuds = 4, -- grid resolution; all geometry snaps to this
 		LeafMinCells = 12, -- BSP leaf lower bound (48 studs); safe 10–16
@@ -53,6 +55,43 @@ local GameConfig = {
 		DoorOpenSeconds = 0.4, -- interior door slide time; safe 0.2–0.8
 		MaxRetries = 8, -- seed+1 regeneration attempts before asserting
 		CenterZOffsetStuds = -320, -- chamber center sits this far north of the arena center
+	},
+
+	Lighting = {
+		-- Global horror mood (applied once at server start by HorrorLighting).
+		-- The place uses an Atmosphere instance, so distance falloff is tuned
+		-- via Density/Decay — classic FogStart/FogEnd are ignored by Roblox
+		-- when an Atmosphere exists. LightingStyle "Realistic" + Technology
+		-- "Future" are pinned in default.project.json (not scriptable).
+		-- Signal colors (relays, exit light, telegraphs) are neon and unaffected.
+		ClockTime = 0, -- midnight: no sunlight, lamps carry every room
+		AmbientRGB = { 14, 14, 19 }, -- interior ambient floor; safe 8–30 per channel
+		OutdoorAmbientRGB = { 8, 8, 13 },
+		AtmosphereDensity = 0.45, -- distance murk; safe 0.3–0.6 (higher = shorter sightlines)
+		AtmosphereColorRGB = { 31, 31, 41 }, -- haze tint
+		AtmosphereDecayRGB = { 13, 13, 20 }, -- far-distance falloff color (near-black)
+		AtmosphereHaze = 1.8, -- safe 0–3
+		LampBrightness = 0.7, -- chamber lamp intensity (lobby-level warm pools); safe 0.4–1.2
+		LampRangeScale = 0.9, -- multiplier on computed lamp ranges; safe 0.7–1.2
+		MonsterGlowRGB = { 255, 60, 60 }, -- dim red aura: you see its light before it
+		MonsterGlowRange = 26, -- safe 16–40
+		MonsterGlowBrightness = 1.2, -- safe 0.6–2.5
+	},
+
+	Monster = {
+		-- Chamber hunt (design/gdd/monster-in-chamber.md, ADR-004).
+		WakeCountdownSeconds = 5, -- dread beat between assembly and the hunt; safe 3–10
+		WalkSpeedStuds = 13, -- base chase speed; keep below player 16; safe 8–14
+		TurnSpeedDegreesPerSecond = 540, -- heading lerp rate (visual smoothness); safe 240–720
+		RepathSeconds = 0.5, -- BFS repath interval; safe 0.25–1
+		ContactRadiusStuds = 5, -- body-contact hit reach; safe 4–7
+		DoorOpenRadiusStuds = 8, -- closed doors slide open inside this radius; safe 6–12
+		LaserSightRangeStuds = 44, -- line-of-sight gate for the laser; safe 24–60
+		LaserCooldownSeconds = 7, -- safe 5–12
+		RocketSpeedMultiplier = 1.2, -- with Rocket Legs installed (13 × 1.2 = 15.6, still < 16); safe 1.1–1.45
+		DashMinRangeStuds = 20, -- minimum clear line before dashing; safe 12–40
+		DashCooldownSeconds = 8, -- safe 6–14
+		BombIntervalSeconds = 6, -- bomb drop cadence while hunting; safe 4–12
 	},
 
 	Arena = {
