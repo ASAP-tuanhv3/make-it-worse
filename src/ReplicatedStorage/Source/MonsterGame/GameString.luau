@@ -25,6 +25,11 @@ local GameString = {
 	-- Sprint
 	Sprint = "SPRINT",
 
+	-- Flashlight
+	Flashlight = "LIGHT",
+	FlashlightOnHint = "[F] LIGHT ON",
+	FlashlightOffHint = "[F] LIGHT OFF",
+
 	-- Hit + capture feedback
 	HitByFormat = "HIT BY %s",
 	FellOutOfTheLab = "YOU FELL OUT OF THE LAB",

@@ -14,6 +14,7 @@ export type EnumType =
 	| "PurchaseCost"
 	| "DeveloperProductId"
 	| "CoinBundleSize"
+	| "FlashlightOn"
 -- TODO: Add your gameplay-specific attribute names here.
 -- | "MyAttribute"
 
@@ -26,6 +27,9 @@ local Attribute = {
 	PurchaseCost = "PurchaseCost" :: "PurchaseCost",
 	DeveloperProductId = "DeveloperProductId" :: "DeveloperProductId",
 	CoinBundleSize = "CoinBundleSize" :: "CoinBundleSize",
+	-- Set on a character by FlashlightServer; every client reads it to show or
+	-- hide that player's beam.
+	FlashlightOn = "FlashlightOn" :: "FlashlightOn",
 	-- TODO: Add your gameplay-specific attribute names here.
 	-- MyAttribute = "MyAttribute" :: "MyAttribute",
 }

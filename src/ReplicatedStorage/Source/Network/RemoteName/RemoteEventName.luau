@@ -21,6 +21,7 @@ export type EnumType =
 	| "RequestPlayAgain"
 	| "MutationTelegraph"
 	| "MutationHit"
+	| "SetFlashlightOn"
 
 local RemoteEventName = {
 	PlayerDataLoaded = "PlayerDataLoaded" :: "PlayerDataLoaded",
@@ -32,6 +33,7 @@ local RemoteEventName = {
 	RequestPlayAgain = "RequestPlayAgain" :: "RequestPlayAgain", -- client -> server: restart the run from the Result screen
 	MutationTelegraph = "MutationTelegraph" :: "MutationTelegraph", -- server -> all: an attack telegraph began (clients render it)
 	MutationHit = "MutationHit" :: "MutationHit", -- server -> all: a player lost Integrity (userId, cause, remaining)
+	SetFlashlightOn = "SetFlashlightOn" :: "SetFlashlightOn", -- client -> server: my flashlight is on/off (server republishes via a character attribute)
 }
 
 return RemoteEventName

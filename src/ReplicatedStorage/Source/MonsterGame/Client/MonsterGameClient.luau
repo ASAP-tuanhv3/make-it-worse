@@ -27,6 +27,7 @@ local GameString = require(ReplicatedStorage.Source.MonsterGame.GameString)
 local GameTypes = require(ReplicatedStorage.Source.MonsterGame.GameTypes)
 local AttackVisualsClient = require(ReplicatedStorage.Source.MonsterGame.Client.AttackVisualsClient)
 local StaminaClient = require(ReplicatedStorage.Source.MonsterGame.Client.StaminaClient)
+local FlashlightClient = require(ReplicatedStorage.Source.MonsterGame.Client.FlashlightClient)
 local CameraDirector = require(ReplicatedStorage.Source.MonsterGame.Client.CameraDirector)
 local UIAnnouncement = require(ReplicatedStorage.Source.UI.UILayers.UIAnnouncement)
 local UIMutationVote = require(ReplicatedStorage.Source.UI.UILayers.UIMutationVote)
@@ -307,6 +308,7 @@ function MonsterGameClient.start()
 
 	AttackVisualsClient.start()
 	StaminaClient.start()
+	FlashlightClient.start()
 
 	UISurvivalHud.nextSurvivorRequested:Connect(function()
 		cycleSpectateTarget(MonsterGameClient._latestSnapshot)
@@ -320,6 +322,16 @@ function MonsterGameClient.start()
 	UISurvivalHud.sprintHoldChanged:Connect(function(isHeld: any)
 		StaminaClient.setTouchSprintHeld(isHeld :: boolean)
 	end)
+
+	-- Flashlight: keyboard/gamepad input lives in FlashlightClient; the HUD
+	-- supplies the touch toggle and mirrors whatever state comes back.
+	FlashlightClient.changed:Connect(function(isOn: any)
+		UISurvivalHud.setFlashlight(isOn :: boolean)
+	end)
+	UISurvivalHud.flashlightToggleRequested:Connect(function()
+		FlashlightClient.toggle()
+	end)
+	UISurvivalHud.setFlashlight(FlashlightClient.isOn())
 
 	Network.connectEvent(Network.RemoteEvents.MonsterGameSnapshot, function(snapshot: { [string]: any })
 		onSnapshot(snapshot :: GameTypes.GameSnapshotType)

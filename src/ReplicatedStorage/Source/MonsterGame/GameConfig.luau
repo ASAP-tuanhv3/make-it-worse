@@ -97,17 +97,36 @@ local GameConfig = {
 		-- "Future" are pinned in default.project.json (not scriptable).
 		-- Signal colors (relays, exit light, telegraphs) are neon and unaffected.
 		ClockTime = 0, -- midnight: no sunlight, lamps carry every room
-		AmbientRGB = { 14, 14, 19 }, -- interior ambient floor; safe 8–30 per channel
-		OutdoorAmbientRGB = { 8, 8, 13 },
+		AmbientRGB = { 9, 9, 13 }, -- interior ambient floor; safe 6–30 per channel
+		OutdoorAmbientRGB = { 5, 5, 8 },
 		AtmosphereDensity = 0.45, -- distance murk; safe 0.3–0.6 (higher = shorter sightlines)
 		AtmosphereColorRGB = { 31, 31, 41 }, -- haze tint
 		AtmosphereDecayRGB = { 13, 13, 20 }, -- far-distance falloff color (near-black)
 		AtmosphereHaze = 1.8, -- safe 0–3
-		LampBrightness = 0.7, -- chamber lamp intensity (lobby-level warm pools); safe 0.4–1.2
-		LampRangeScale = 0.9, -- multiplier on computed lamp ranges; safe 0.7–1.2
+		EnvironmentDiffuseScale = 0.1, -- ambient bounce off surfaces; safe 0–0.3 (higher = flatter, brighter rooms)
+		-- Ceiling lamps are downward SpotLights (street-light cones), not
+		-- room-filling PointLights: a bright pool underneath, dark between.
+		LampBrightness = 0.4, -- chamber lamp intensity; safe 0.25–0.8
+		LampAngleDegrees = 56, -- cone width in degrees; narrower = tighter pool; safe 35–90
+		LampFloorReachStuds = 12, -- cone reach past the floor (range = lamp height + this); safe 6–20
 		MonsterGlowRGB = { 255, 60, 60 }, -- dim red aura: you see its light before it
 		MonsterGlowRange = 26, -- safe 16–40
 		MonsterGlowBrightness = 1.2, -- safe 0.6–2.5
+	},
+
+	Flashlight = {
+		-- Every survivor carries one (FlashlightClient + FlashlightServer).
+		-- The chamber's lamps only light narrow pools; this is how players read
+		-- the dark between them. Toggle: F / gamepad Y / HUD button on touch.
+		StartsOn = true, -- a fresh character spawns with it lit
+		BeamColorRGB = { 255, 244, 214 }, -- bulb white, a touch warm
+		BeamBrightness = 2.4, -- safe 1–4
+		BeamRangeStuds = 60, -- how far the beam carries; safe 40–90
+		BeamAngleDegrees = 40, -- cone width: narrow reads as a torch, wide as a lantern; safe 25–70
+		BeamCastsShadows = true, -- walls block the beam (costs a shadow-casting light per player); false = the beam leaks through geometry
+		SpillBrightness = 0.3, -- unfocused glow around the holder so their own feet are not black; safe 0–0.6
+		SpillRangeStuds = 14, -- safe 8–20
+		OffsetStuds = 1.2, -- how far ahead of the head the emitter sits, keeping the holder out of their own beam; safe 0.8–2
 	},
 
 	Monster = {

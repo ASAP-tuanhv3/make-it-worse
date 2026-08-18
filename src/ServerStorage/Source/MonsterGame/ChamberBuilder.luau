@@ -38,7 +38,8 @@ local EXIT_DOOR_COLOR = Color3.fromRGB(120, 36, 36)
 local EXIT_LOCKED_LIGHT_COLOR = Color3.fromRGB(255, 70, 70)
 local EXIT_UNLOCKED_LIGHT_COLOR = Color3.fromRGB(90, 255, 140)
 local SPAWN_PAD_COLOR = Color3.fromRGB(110, 200, 130)
-local LAMP_COLOR = Color3.fromRGB(255, 190, 120) -- lobby-warm amber
+local LAMP_COLOR = Color3.fromRGB(235, 170, 105) -- lobby-warm amber, dimmed
+local LAMP_HOOD_COLOR = Color3.fromRGB(26, 27, 31) -- shade that keeps light off the ceiling
 
 local DOOR_THICKNESS = 1
 local DOOR_PROMPT_DISTANCE = 10
@@ -157,33 +158,49 @@ local function mergeRects(mask: { { boolean } }, gridCells: number): { ChamberPl
 	return rects
 end
 
-local function addLamp(parent: Instance, position: Vector3, rangeStuds: number): PointLight
-	local lamp = createPart({
+-- A shaded ceiling fixture: a dark metal hood over a small warm bulb, lighting
+-- a focused cone straight down like a street light. Deliberately does NOT fill
+-- the room — the space between lamps stays dark (GameConfig.Lighting).
+local function addLamp(parent: Instance, position: Vector3, heightAboveFloorStuds: number): SpotLight
+	local config = GameConfig.Lighting
+	createPart({
+		name = "ChamberLampHood",
+		size = Vector3.new(3, 0.5, 3),
+		cframe = CFrame.new(position + Vector3.new(0, 0.45, 0)),
+		color = LAMP_HOOD_COLOR,
+		material = Enum.Material.CorrodedMetal,
+		canCollide = false,
+	}, parent)
+	local bulb = createPart({
 		name = "ChamberLamp",
-		size = Vector3.new(2, 0.4, 2),
+		size = Vector3.new(1.4, 0.3, 1.4),
 		cframe = CFrame.new(position),
 		color = LAMP_COLOR,
 		material = Enum.Material.Neon,
 		canCollide = false,
 	}, parent)
-	local light = Instance.new("PointLight")
+	local light = Instance.new("SpotLight")
 	light.Color = LAMP_COLOR
-	light.Brightness = GameConfig.Lighting.LampBrightness
-	light.Range = rangeStuds * GameConfig.Lighting.LampRangeScale
+	light.Brightness = config.LampBrightness
+	-- Range is measured from the fixture, so tall halls need a longer cone to
+	-- put the same pool of light on their floor.
+	light.Range = heightAboveFloorStuds + config.LampFloorReachStuds
+	light.Angle = config.LampAngleDegrees
+	light.Face = Enum.NormalId.Bottom
 	light.Shadows = false
-	light.Parent = lamp
+	light.Parent = bulb
 	return light
 end
 
 -- Unsteady industrial light: every beat a few lamps drift or gutter, so the
 -- chamber never feels statically lit. Ends itself when the folder is gone.
-local function startLampFlicker(folder: Folder, lampLights: { PointLight })
+local function startLampFlicker(folder: Folder, lampLights: { SpotLight })
 	task.spawn(function()
 		local flickerRng = Random.new()
 		while folder.Parent do
 			for _, light in lampLights do
 				if flickerRng:NextNumber() < 0.2 then
-					light.Brightness = GameConfig.Lighting.LampBrightness * flickerRng:NextNumber(0.4, 1.25)
+					light.Brightness = GameConfig.Lighting.LampBrightness * flickerRng:NextNumber(0.35, 1)
 				end
 			end
 			task.wait(0.18)
@@ -358,7 +375,7 @@ function ChamberBuilder.build(plan: ChamberPlanner.ChamberPlan): ChamberHandles
 		}, folder)
 	end
 
-	local lampLights: { PointLight } = {}
+	local lampLights: { SpotLight } = {}
 
 	-- Room ceilings + lamps; halls get a raised ceiling with clerestory bands.
 	local inRoom: { { boolean } } = {}
@@ -396,7 +413,7 @@ function ChamberBuilder.build(plan: ChamberPlanner.ChamberPlan): ChamberHandles
 		end
 		table.insert(
 			lampLights,
-			addLamp(folder, center + Vector3.new(0, ceilingHeight - 0.7, 0), math.max(size.X, size.Z) * 1.2)
+			addLamp(folder, center + Vector3.new(0, ceilingHeight - 0.7, 0), ceilingHeight - 0.7)
 		)
 		for y = room.rect.y, room.rect.y + room.rect.h - 1 do
 			for x = room.rect.x, room.rect.x + room.rect.w - 1 do
@@ -424,7 +441,7 @@ function ChamberBuilder.build(plan: ChamberPlanner.ChamberPlan): ChamberHandles
 		}, folder)
 		table.insert(
 			lampLights,
-			addLamp(folder, center + Vector3.new(0, wallHeight - 0.7, 0), math.max(size.X, size.Z) * 1.1)
+			addLamp(folder, center + Vector3.new(0, wallHeight - 0.7, 0), wallHeight - 0.7)
 		)
 	end
 	startLampFlicker(folder, lampLights)

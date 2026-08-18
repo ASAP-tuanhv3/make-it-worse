@@ -8,6 +8,7 @@
 	  - active / captured player counts
 	  - short cause-of-hit text ("HIT BY LASER EYE")
 	  - the sprint stamina meter (plus the touch-only hold-to-sprint button)
+	  - the flashlight state (touch toggle button, or a keybind hint)
 	  - off-screen monster indicator arrow
 	  - "ONE SURVIVOR LEFT" callout
 	  - the Captured overlay with spectate controls
@@ -45,6 +46,8 @@ local STAMINA_READY_COLOR = Color3.fromRGB(120, 205, 255)
 local STAMINA_SPRINT_COLOR = Color3.fromRGB(255, 235, 130)
 local STAMINA_EXHAUSTED_COLOR = Color3.fromRGB(255, 110, 90)
 local SPRINT_BUTTON_COLOR = Color3.fromRGB(60, 70, 100)
+local FLASHLIGHT_ON_COLOR = Color3.fromRGB(255, 244, 214)
+local FLASHLIGHT_OFF_COLOR = Color3.fromRGB(110, 116, 140)
 local HIT_TEXT_SECONDS = 2
 
 local localPlayer = Players.LocalPlayer :: Player
@@ -52,6 +55,7 @@ local localPlayer = Players.LocalPlayer :: Player
 local UISurvivalHud = {}
 UISurvivalHud.nextSurvivorRequested = Signal.new() :: Signal.ClassType
 UISurvivalHud.sprintHoldChanged = Signal.new() :: Signal.ClassType -- (isHeld: boolean) from the touch button
+UISurvivalHud.flashlightToggleRequested = Signal.new() :: Signal.ClassType -- from the touch button
 UISurvivalHud._screenGui = nil :: ScreenGui?
 UISurvivalHud._timerLabel = nil :: TextLabel?
 UISurvivalHud._integrityIcons = {} :: { Frame }
@@ -64,6 +68,8 @@ UISurvivalHud._capturedTitleLabel = nil :: TextLabel?
 UISurvivalHud._spectatingLabel = nil :: TextLabel?
 UISurvivalHud._offscreenArrow = nil :: TextLabel?
 UISurvivalHud._staminaFill = nil :: Frame?
+UISurvivalHud._flashlightButton = nil :: TextButton?
+UISurvivalHud._flashlightHintLabel = nil :: TextLabel?
 UISurvivalHud._renderConnection = nil :: RBXScriptConnection?
 UISurvivalHud._timerEndsAtServerTime = 0
 UISurvivalHud._hitToken = 0
@@ -256,6 +262,37 @@ function UISurvivalHud.setup(parent: Instance)
 				UISurvivalHud.sprintHoldChanged:Fire(false)
 			end
 		end)
+	end
+
+	-- Flashlight control: a toggle button on touch, a keybind hint elsewhere.
+	-- Both are driven by setFlashlight() so the HUD always shows the real state.
+	if UserInputService.TouchEnabled then
+		UISurvivalHud._flashlightButton = UIBuilder.createButton({
+			name = "FlashlightButton",
+			parent = screenGui,
+			text = GameString.Flashlight,
+			size = UDim2.fromOffset(96, 96),
+			position = UDim2.fromScale(0.97, 0.4),
+			anchorPoint = Vector2.new(1, 0),
+			backgroundColor = SPRINT_BUTTON_COLOR,
+			backgroundTransparency = 0.25,
+			cornerRadius = 48,
+			font = Enum.Font.GothamBlack,
+		}, function()
+			UISurvivalHud.flashlightToggleRequested:Fire()
+		end)
+	else
+		UISurvivalHud._flashlightHintLabel = UIBuilder.createLabel({
+			name = "FlashlightHint",
+			parent = screenGui,
+			text = GameString.FlashlightOnHint,
+			size = UDim2.new(0.16, 0, 0, 18),
+			position = UDim2.fromScale(0.5, 0.94),
+			anchorPoint = Vector2.new(0.5, 0.5),
+			textColor = FLASHLIGHT_ON_COLOR,
+			font = Enum.Font.GothamBold,
+			strokeColor = Color3.fromRGB(10, 10, 16),
+		})
 	end
 
 	-- Captured overlay (bottom): cause, return hint, spectate controls
@@ -475,6 +512,26 @@ function UISurvivalHud.setStamina(fraction: number, isSprinting: boolean, isExha
 		then STAMINA_EXHAUSTED_COLOR
 		elseif isSprinting then STAMINA_SPRINT_COLOR
 		else STAMINA_READY_COLOR
+end
+
+--[[
+	Renders the local player's flashlight state: the touch button lights up
+	while it is on, and the keyboard hint reads back its state.
+
+	@param isOn -- flashlight currently lit
+--]]
+function UISurvivalHud.setFlashlight(isOn: boolean)
+	local button = UISurvivalHud._flashlightButton
+	if button then
+		button.TextColor3 = if isOn then FLASHLIGHT_ON_COLOR else FLASHLIGHT_OFF_COLOR
+		button.BackgroundTransparency = if isOn then 0.1 else 0.5
+	end
+
+	local hintLabel = UISurvivalHud._flashlightHintLabel
+	if hintLabel then
+		hintLabel.Text = if isOn then GameString.FlashlightOnHint else GameString.FlashlightOffHint
+		hintLabel.TextColor3 = if isOn then FLASHLIGHT_ON_COLOR else FLASHLIGHT_OFF_COLOR
+	end
 end
 
 -- Short cause-of-hit feedback ("HIT BY LASER EYE")
