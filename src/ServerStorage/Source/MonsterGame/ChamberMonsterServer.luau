@@ -3,17 +3,33 @@
 --[[
 	The monster's chamber brain (design/gdd/monster-in-chamber.md, ADR-004).
 
-	Dormant until release(): then a single ~10 Hz server loop hunts the
-	nearest active player using ChamberNav BFS paths over the chamber plan's
-	walkable grid, gliding the anchored MonsterRig root along waypoints.
-	While hunting it:
-	  - slides any closed door open as it approaches (the lab obeys it)
-	  - applies contact hits through PlayerStateServer (protection window
-	    bounds damage; captured players are never targeted or hit)
-	  - fires simplified chamber-native mutation attacks (laser wedge sweep,
-	    rocket dash lane, bomb marker) through the existing MutationTelegraph
-	    payloads so AttackVisualsClient renders them unchanged; an attack
-	    lock keeps one telegraph active at a time
+	Dormant until release(): then a single ~10 Hz think loop runs the alert
+	state machine in MonsterSenses over ChamberNav BFS paths across the
+	chamber plan's walkable grid, gliding the anchored MonsterRig root along
+	waypoints.
+
+	  - Patrol — nobody sensed: walks a circuit of the rooms whose relay is
+	    still unpressed (all relay rooms plus the exit once they are all
+	    pressed), pausing to scan at each arrival. Its territory shrinks onto
+	    whatever the players still need.
+	  - Chase — a player is sensed (grid line of sight, inside the forward
+	    vision cone or close enough to be felt): paths straight at the
+	    nearest one and fires mutation attacks.
+	  - Investigate — sight lost: keeps walking to the last known position
+	    for LoseSightGraceSeconds, then falls back to Patrol from there.
+
+	In every mode it slides closed doors open as it reaches them (the lab
+	obeys it) and applies contact hits through PlayerStateServer (protection
+	window bounds damage; captured players are never targeted or hit).
+
+	Perception is published per character as Attribute.MonsterAlert (a
+	MonsterAlertMode value, absent when unaware) so every client can draw the
+	eye tell over the players it can see — attributes replicate on change, so
+	the whole tell costs no remotes.
+	Mutation attacks fire only while chasing — the laser wedge sweep, rocket
+	dash lane, and bomb marker all ride the existing MutationTelegraph
+	payloads so AttackVisualsClient renders them unchanged; an attack lock
+	keeps one telegraph active at a time.
 
 	GameLoopServer drives the lifecycle: placeDormant -> release -> stop.
 --]]
@@ -29,13 +45,16 @@ local ChamberPlanner = require(ReplicatedStorage.Source.MonsterGame.ChamberPlann
 local GameConfig = require(ReplicatedStorage.Source.MonsterGame.GameConfig)
 local GameTypes = require(ReplicatedStorage.Source.MonsterGame.GameTypes)
 local HitCause = require(ReplicatedStorage.Source.MonsterGame.HitCause)
+local MonsterAlertMode = require(ReplicatedStorage.Source.MonsterGame.MonsterAlertMode)
+local MonsterSenses = require(ReplicatedStorage.Source.MonsterGame.MonsterSenses)
 local MutationId = require(ReplicatedStorage.Source.MonsterGame.MutationId)
 local Network = require(ReplicatedStorage.Source.Network)
+local Attribute = require(ReplicatedStorage.Source.SharedConstants.Attribute)
 local ChamberBuilder = require(ServerStorage.Source.MonsterGame.ChamberBuilder)
 local MonsterRig = require(ServerStorage.Source.MonsterGame.MonsterRig)
 local PlayerStateServer = require(ServerStorage.Source.MonsterGame.PlayerStateServer)
 
-local TICK_SECONDS = 0.1 -- think loop: targeting, repath, attacks, doors, contact
+local TICK_SECONDS = 0.1 -- think loop: perception, repath, attacks, doors, contact
 local WAYPOINT_REACHED_STUDS = 1
 local LASER_HALF_WIDTH_DEGREES = 14
 local LASER_SAMPLE_SECONDS = 0.05
@@ -55,6 +74,20 @@ ChamberMonsterServer._pathIndex = 1
 ChamberMonsterServer._yaw = 0
 ChamberMonsterServer._heartbeat = nil :: RBXScriptConnection?
 
+-- Alert state (MonsterSenses) and the goal that follows from it.
+ChamberMonsterServer._alert = MonsterSenses.newState()
+ChamberMonsterServer._goalPosition = nil :: Vector3?
+ChamberMonsterServer._lastKnownPosition = nil :: Vector3?
+ChamberMonsterServer._patrolRoomId = nil :: number?
+ChamberMonsterServer._patrolVisitedRoomIds = {} :: { [number]: boolean }
+ChamberMonsterServer._scanUntilClock = 0
+-- Attribute.MonsterAlert currently published per player, and the character it
+-- was written to (a respawn needs a rewrite).
+ChamberMonsterServer._publishedAlert = {} :: { [Player]: { character: Model, mode: MonsterAlertMode.EnumType } }
+-- Players it could see at the moment it lost sight: they stay marked while it
+-- searches, so the tell says "it is looking for YOU".
+ChamberMonsterServer._searchedPlayers = {} :: { [Player]: boolean }
+
 local function flatDistance(a: Vector3, b: Vector3): number
 	return (Vector3.new(a.X, 0, a.Z) - Vector3.new(b.X, 0, b.Z)).Magnitude
 end
@@ -67,24 +100,6 @@ local function getCharacterRoot(player: Player): BasePart?
 	return character:FindFirstChild("HumanoidRootPart") :: BasePart?
 end
 
-local function nearestActivePlayer(fromPosition: Vector3): (Player?, BasePart?)
-	local bestPlayer: Player? = nil
-	local bestRoot: BasePart? = nil
-	local bestDistance = math.huge
-	for _, player in PlayerStateServer.getActivePlayers() do
-		local root = getCharacterRoot(player)
-		if root then
-			local distance = flatDistance(fromPosition, root.Position)
-			if distance < bestDistance then
-				bestDistance = distance
-				bestPlayer = player
-				bestRoot = root
-			end
-		end
-	end
-	return bestPlayer, bestRoot
-end
-
 local function hasMutation(mutationId: MutationId.EnumType): boolean
 	for _, installed in MonsterRig.getInstalledMutationIds() do
 		if installed == mutationId then
@@ -94,10 +109,18 @@ local function hasMutation(mutationId: MutationId.EnumType): boolean
 	return false
 end
 
+local function isChasing(): boolean
+	return ChamberMonsterServer._alert.mode == MonsterAlertMode.Chase
+end
+
 local function currentWalkSpeed(): number
 	local speed = GameConfig.Monster.WalkSpeedStuds
 	if hasMutation(MutationId.RocketLegs) then
 		speed *= GameConfig.Monster.RocketSpeedMultiplier
+	end
+	if not isChasing() then
+		-- Searching, not hunting: it prowls instead of charging.
+		speed *= GameConfig.Monster.PatrolSpeedMultiplier
 	end
 	return speed
 end
@@ -111,8 +134,183 @@ local function hasGridLineOfSight(plan: ChamberPlanner.ChamberPlan, fromPosition
 	)
 end
 
+--- Every active player the monster can perceive right now
+--- (MonsterSenses.canSense), plus the nearest of them — the one it chases.
+--- The full list drives the per-character alert attribute: anyone it can see
+--- is told so, not just its current target.
+local function collectSensedPlayers(
+	plan: ChamberPlanner.ChamberPlan,
+	fromPosition: Vector3,
+	lookDirection: Vector3
+): ({ Player }, Player?, BasePart?)
+	local sensed: { Player } = {}
+	local bestPlayer: Player? = nil
+	local bestRoot: BasePart? = nil
+	local bestDistance = math.huge
+	for _, player in PlayerStateServer.getActivePlayers() do
+		local root = getCharacterRoot(player)
+		if
+			root
+			and MonsterSenses.canSense(
+				fromPosition,
+				lookDirection,
+				root.Position,
+				hasGridLineOfSight(plan, fromPosition, root.Position)
+			)
+		then
+			table.insert(sensed, player)
+			local distance = flatDistance(fromPosition, root.Position)
+			if distance < bestDistance then
+				bestDistance = distance
+				bestPlayer = player
+				bestRoot = root
+			end
+		end
+	end
+	return sensed, bestPlayer, bestRoot
+end
+
+-- Writes Attribute.MonsterAlert on a player's character, or clears it with
+-- `mode = nil`. Only touches the instance on an actual change (a respawned
+-- character counts as one), so a steady chase costs no replication.
+local function publishAlert(player: Player, mode: MonsterAlertMode.EnumType?)
+	local published = ChamberMonsterServer._publishedAlert[player]
+	local character = player.Character
+
+	if not mode or not character then
+		if published then
+			ChamberMonsterServer._publishedAlert[player] = nil
+			if published.character.Parent then
+				published.character:SetAttribute(Attribute.MonsterAlert, nil)
+			end
+		end
+		return
+	end
+
+	if published then
+		if published.character == character and published.mode == mode then
+			return
+		end
+		if published.character ~= character and published.character.Parent then
+			published.character:SetAttribute(Attribute.MonsterAlert, nil)
+		end
+	end
+	character:SetAttribute(Attribute.MonsterAlert, mode)
+	ChamberMonsterServer._publishedAlert[player] = { character = character, mode = mode }
+end
+
+--- Tells every client what the monster knows: an alert mode on each player it
+--- can see (or is searching for), and nothing on everyone else.
+local function publishAlerts(mode: MonsterAlertMode.EnumType, sensed: { Player })
+	local marked: { [Player]: MonsterAlertMode.EnumType } = {}
+	if mode == MonsterAlertMode.Chase then
+		for _, player in sensed do
+			marked[player] = MonsterAlertMode.Chase
+		end
+	elseif mode == MonsterAlertMode.Investigate then
+		for player in ChamberMonsterServer._searchedPlayers do
+			marked[player] = MonsterAlertMode.Investigate
+		end
+	end
+
+	for _, player in Players:GetPlayers() do
+		publishAlert(player, marked[player])
+	end
+end
+
+local function clearAlerts()
+	for _, player in Players:GetPlayers() do
+		publishAlert(player, nil)
+	end
+	table.clear(ChamberMonsterServer._publishedAlert)
+	table.clear(ChamberMonsterServer._searchedPlayers)
+end
+
 local function normalizeAngle(angle: number): number
 	return math.atan2(math.sin(angle), math.cos(angle))
+end
+
+local function roomCenterPosition(plan: ChamberPlanner.ChamberPlan, roomId: number): Vector3
+	local room = plan.rooms[roomId]
+	return ChamberBuilder.cellToWorld(plan, {
+		x = room.rect.x + math.floor(room.rect.w / 2),
+		y = room.rect.y + math.floor(room.rect.h / 2),
+	})
+end
+
+--- Rooms worth guarding: the ones whose relay is still unpressed. Once every
+--- relay is down there is nothing left to guard, so it walks all the relay
+--- rooms plus the exit room instead of standing still.
+local function patrolRoomIds(): { number }
+	local plan = ChamberMonsterServer._plan
+	local handles = ChamberMonsterServer._handles
+	if not plan or not handles then
+		return {}
+	end
+
+	local roomIds: { number } = {}
+	local seen: { [number]: boolean } = {}
+	for index, relay in plan.relays do
+		local handle = handles.relays[index]
+		if handle and not handle.isPressed and not seen[relay.roomId] then
+			seen[relay.roomId] = true
+			table.insert(roomIds, relay.roomId)
+		end
+	end
+	if #roomIds > 0 then
+		return roomIds
+	end
+
+	for _, relay in plan.relays do
+		if not seen[relay.roomId] then
+			seen[relay.roomId] = true
+			table.insert(roomIds, relay.roomId)
+		end
+	end
+	if not seen[plan.exitRoomId] then
+		table.insert(roomIds, plan.exitRoomId)
+	end
+	return roomIds
+end
+
+--- Picks the next patrol room: nearest one not yet visited this circuit, so
+--- the walk between relays is short and the circuit still covers every room.
+--- Restarts the circuit once every candidate has been visited.
+local function chooseNextPatrolRoom(fromPosition: Vector3): number?
+	local plan = ChamberMonsterServer._plan
+	if not plan then
+		return nil
+	end
+	local candidates = patrolRoomIds()
+	if #candidates == 0 then
+		return nil
+	end
+
+	local visited = ChamberMonsterServer._patrolVisitedRoomIds
+	local bestRoomId: number? = nil
+	local bestDistance = math.huge
+	for _, roomId in candidates do
+		if not visited[roomId] then
+			local distance = flatDistance(fromPosition, roomCenterPosition(plan, roomId))
+			if distance < bestDistance then
+				bestDistance = distance
+				bestRoomId = roomId
+			end
+		end
+	end
+
+	if not bestRoomId then
+		table.clear(visited)
+		bestRoomId = candidates[1]
+		for _, roomId in candidates do
+			local distance = flatDistance(fromPosition, roomCenterPosition(plan, roomId))
+			if distance < bestDistance then
+				bestDistance = distance
+				bestRoomId = roomId
+			end
+		end
+	end
+	return bestRoomId
 end
 
 -- Opens every closed door the monster has reached; nowhere is safe from it.
@@ -123,7 +321,8 @@ local function openNearbyDoors(position: Vector3)
 	end
 	for _, door in handles.doors do
 		if not door.isOpen and flatDistance(door.part.Position, position) <= GameConfig.Monster.DoorOpenRadiusStuds then
-			ChamberBuilder.openDoor(door)
+			-- Forced: doors never jam on the monster.
+			ChamberBuilder.openDoor(door, true)
 		end
 	end
 end
@@ -285,7 +484,8 @@ local function dashAsync(targetPosition: Vector3)
 end
 
 -- Picks at most one attack per tick; the busy lock keeps a single telegraph
--- active at a time (contact damage stays live throughout).
+-- active at a time (contact damage stays live throughout). Only ever called
+-- while chasing: a patrolling monster does not fire at what it cannot see.
 local function tryAttacks(plan: ChamberPlanner.ChamberPlan, targetRoot: BasePart)
 	if ChamberMonsterServer._attackBusy then
 		return
@@ -340,6 +540,13 @@ function ChamberMonsterServer.placeDormant(plan: ChamberPlanner.ChamberPlan, han
 	ChamberMonsterServer._attackBusy = false
 	ChamberMonsterServer._forceRepath = false
 	ChamberMonsterServer._cooldownUntil = {}
+	ChamberMonsterServer._alert = MonsterSenses.newState()
+	ChamberMonsterServer._goalPosition = nil
+	ChamberMonsterServer._lastKnownPosition = nil
+	ChamberMonsterServer._patrolRoomId = nil
+	ChamberMonsterServer._patrolVisitedRoomIds = {}
+	ChamberMonsterServer._scanUntilClock = 0
+	clearAlerts()
 
 	local exitRoom = plan.rooms[plan.exitRoomId]
 	local centerCell = {
@@ -357,11 +564,25 @@ function ChamberMonsterServer.placeDormant(plan: ChamberPlanner.ChamberPlan, han
 	MonsterRig.getRootPart().CFrame = CFrame.lookAt(standPosition, Vector3.new(facePosition.X, 0, facePosition.Z))
 end
 
+-- Turns in place at a patrol stop. Facing gates sight, so the scan beat is
+-- what lets it catch someone crossing behind it.
+local function stepScan(deltaSeconds: number)
+	ChamberMonsterServer._yaw = normalizeAngle(
+		ChamberMonsterServer._yaw + math.rad(GameConfig.Monster.PatrolScanDegreesPerSecond) * deltaSeconds
+	)
+	local root = MonsterRig.getRootPart()
+	root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, ChamberMonsterServer._yaw, 0)
+end
+
 -- Per-frame glide along the smoothed path: the position tracks the path
 -- exactly (no wall clipping) while the heading lerps toward the walk
 -- direction at TurnSpeed, so corners read as turns instead of snaps.
 local function stepMovement(deltaSeconds: number)
 	if ChamberMonsterServer._movementLocked then
+		return
+	end
+	if os.clock() < ChamberMonsterServer._scanUntilClock then
+		stepScan(deltaSeconds)
 		return
 	end
 	local plan = ChamberMonsterServer._plan
@@ -392,8 +613,25 @@ local function stepMovement(deltaSeconds: number)
 	root.CFrame = CFrame.new(nextPosition) * CFrame.Angles(0, ChamberMonsterServer._yaw, 0)
 end
 
---- Begin the hunt: a think loop targets/repaths/attacks at TICK_SECONDS and
---- a Heartbeat connection glides the rig every frame.
+-- Rebuilds the BFS path toward `goalPosition` and string-pulls it.
+local function repathTo(plan: ChamberPlanner.ChamberPlan, fromPosition: Vector3, goalPosition: Vector3): boolean
+	local rawPath = ChamberNav.findPath(
+		plan.walkable,
+		plan.gridCells,
+		ChamberBuilder.worldToCell(plan, fromPosition),
+		ChamberBuilder.worldToCell(plan, goalPosition)
+	)
+	if not rawPath then
+		return false
+	end
+	ChamberMonsterServer._path = ChamberNav.smoothPath(plan.walkable, plan.gridCells, rawPath)
+	ChamberMonsterServer._pathIndex = math.min(2, #ChamberMonsterServer._path)
+	return true
+end
+
+--- Begin the hunt: a think loop runs perception, the alert state machine,
+--- goals, and attacks at TICK_SECONDS while a Heartbeat connection glides
+--- the rig every frame. It starts on patrol — nobody has been seen yet.
 function ChamberMonsterServer.release()
 	local plan = assert(ChamberMonsterServer._plan, "ChamberMonsterServer.release() without placeDormant()")
 	if ChamberMonsterServer._hunting then
@@ -402,6 +640,13 @@ function ChamberMonsterServer.release()
 	ChamberMonsterServer._hunting = true
 	ChamberMonsterServer._path = {}
 	ChamberMonsterServer._pathIndex = 1
+	ChamberMonsterServer._alert = MonsterSenses.newState()
+	ChamberMonsterServer._goalPosition = nil
+	ChamberMonsterServer._lastKnownPosition = nil
+	ChamberMonsterServer._patrolRoomId = nil
+	ChamberMonsterServer._patrolVisitedRoomIds = {}
+	ChamberMonsterServer._scanUntilClock = 0
+	clearAlerts()
 
 	-- Start the heading from wherever the dormant pose was facing.
 	local look = MonsterRig.getRootPart().CFrame.LookVector
@@ -411,38 +656,135 @@ function ChamberMonsterServer.release()
 
 	task.spawn(function()
 		local lastRepathClock = 0
+		local lastTickClock = os.clock()
 
 		while ChamberMonsterServer._hunting and #Players:GetPlayers() > 0 do
-			local root = MonsterRig.getRootPart()
-			local targetPlayer, targetRoot = nearestActivePlayer(root.Position)
+			local now = os.clock()
+			local deltaSeconds = now - lastTickClock
+			lastTickClock = now
 
-			if targetPlayer and targetRoot then
-				if os.clock() - lastRepathClock >= GameConfig.Monster.RepathSeconds or ChamberMonsterServer._forceRepath then
-					lastRepathClock = os.clock()
-					ChamberMonsterServer._forceRepath = false
-					local rawPath = ChamberNav.findPath(
-						plan.walkable,
-						plan.gridCells,
-						ChamberBuilder.worldToCell(plan, root.Position),
-						ChamberBuilder.worldToCell(plan, targetRoot.Position)
-					)
-					if rawPath then
-						ChamberMonsterServer._path = ChamberNav.smoothPath(plan.walkable, plan.gridCells, rawPath)
-						ChamberMonsterServer._pathIndex = math.min(2, #ChamberMonsterServer._path)
+			local root = MonsterRig.getRootPart()
+			local position = root.Position
+			local previousMode = ChamberMonsterServer._alert.mode
+
+			-- 1. Perceive. Only what it can actually sense counts as a target.
+			local sensedPlayers, targetPlayer, targetRoot =
+				collectSensedPlayers(plan, position, root.CFrame.LookVector)
+			if targetRoot then
+				ChamberMonsterServer._lastKnownPosition = targetRoot.Position
+			end
+			if #sensedPlayers > 0 then
+				-- Remember who it had eyes on, so the search tell can name them
+				-- after sight is lost.
+				table.clear(ChamberMonsterServer._searchedPlayers)
+				for _, player in sensedPlayers do
+					ChamberMonsterServer._searchedPlayers[player] = true
+				end
+			end
+
+			-- 2. Advance the alert state machine.
+			local lastKnown = ChamberMonsterServer._lastKnownPosition
+			local reachedLastKnown = lastKnown ~= nil
+				and flatDistance(position, lastKnown) <= GameConfig.Monster.PatrolArriveRadiusStuds
+			ChamberMonsterServer._alert = MonsterSenses.step(
+				ChamberMonsterServer._alert,
+				deltaSeconds,
+				targetRoot ~= nil,
+				reachedLastKnown
+			)
+			local mode = ChamberMonsterServer._alert.mode
+			if mode ~= previousMode then
+				ChamberMonsterServer._forceRepath = true
+				ChamberMonsterServer._scanUntilClock = 0
+				if mode == MonsterAlertMode.Patrol then
+					-- Give up here: one last sweep of the cone before walking
+					-- off, so hugging a corner five studs away is not a free
+					-- escape, then pick the nearest room worth guarding.
+					ChamberMonsterServer._lastKnownPosition = nil
+					ChamberMonsterServer._patrolRoomId = nil
+					table.clear(ChamberMonsterServer._searchedPlayers)
+					ChamberMonsterServer._path = {}
+					ChamberMonsterServer._pathIndex = 1
+					if previousMode == MonsterAlertMode.Investigate then
+						ChamberMonsterServer._scanUntilClock = now + GameConfig.Monster.PatrolPauseSeconds
 					end
 				end
+			end
 
+			-- 3. Decide where it is walking.
+			local goalPosition: Vector3? = nil
+			if mode == MonsterAlertMode.Chase and targetRoot then
+				goalPosition = targetRoot.Position
+			elseif mode == MonsterAlertMode.Investigate then
+				goalPosition = ChamberMonsterServer._lastKnownPosition
+			elseif mode == MonsterAlertMode.Patrol and now >= ChamberMonsterServer._scanUntilClock then
+				local patrolRoomId = ChamberMonsterServer._patrolRoomId
+				if patrolRoomId and flatDistance(position, roomCenterPosition(plan, patrolRoomId))
+					<= GameConfig.Monster.PatrolArriveRadiusStuds
+				then
+					-- Arrived: mark the room swept, stop and scan, then move on.
+					ChamberMonsterServer._patrolVisitedRoomIds[patrolRoomId] = true
+					ChamberMonsterServer._patrolRoomId = nil
+					ChamberMonsterServer._path = {}
+					ChamberMonsterServer._pathIndex = 1
+					ChamberMonsterServer._scanUntilClock = now + GameConfig.Monster.PatrolPauseSeconds
+					patrolRoomId = nil
+				end
+				if not patrolRoomId then
+					patrolRoomId = chooseNextPatrolRoom(position)
+					ChamberMonsterServer._patrolRoomId = patrolRoomId
+					ChamberMonsterServer._forceRepath = true
+				end
+				if patrolRoomId then
+					goalPosition = roomCenterPosition(plan, patrolRoomId)
+				end
+			end
+
+			-- 4. Repath on the interval, on a forced repath, or on a new goal.
+			if goalPosition then
+				local previousGoal = ChamberMonsterServer._goalPosition
+				local goalMoved = previousGoal == nil
+					or flatDistance(previousGoal, goalPosition) > GameConfig.Monster.PatrolArriveRadiusStuds
+				if
+					ChamberMonsterServer._forceRepath
+					or goalMoved
+					or now - lastRepathClock >= GameConfig.Monster.RepathSeconds
+				then
+					lastRepathClock = now
+					ChamberMonsterServer._forceRepath = false
+					if repathTo(plan, position, goalPosition) then
+						ChamberMonsterServer._goalPosition = goalPosition
+					elseif mode == MonsterAlertMode.Patrol then
+						-- Unreachable patrol room: mark it swept and try another.
+						local patrolRoomId = ChamberMonsterServer._patrolRoomId
+						if patrolRoomId then
+							ChamberMonsterServer._patrolVisitedRoomIds[patrolRoomId] = true
+						end
+						ChamberMonsterServer._patrolRoomId = nil
+					end
+				end
+			end
+
+			-- 5. Tell the clients what it knows (AlertEyeClient draws the eye).
+			publishAlerts(mode, sensedPlayers)
+
+			-- 6. Act. Attacks are for the chase only; contact and doors are always live.
+			if mode == MonsterAlertMode.Chase and targetPlayer and targetRoot then
 				tryAttacks(plan, targetRoot)
 			end
-
 			if not ChamberMonsterServer._movementLocked then
-				openNearbyDoors(root.Position)
+				openNearbyDoors(position)
 			end
-			applyContactHits(root.Position)
+			applyContactHits(position)
 
 			task.wait(TICK_SECONDS)
 		end
 	end)
+end
+
+--- The monster's current alert mode (Patrol / Investigate / Chase).
+function ChamberMonsterServer.getAlertMode(): MonsterAlertMode.EnumType
+	return ChamberMonsterServer._alert.mode
 end
 
 --- End the hunt and restore rig visuals; the rig itself stays wherever the
@@ -459,6 +801,13 @@ function ChamberMonsterServer.stop()
 	ChamberMonsterServer._pathIndex = 1
 	ChamberMonsterServer._plan = nil
 	ChamberMonsterServer._handles = nil
+	ChamberMonsterServer._alert = MonsterSenses.newState()
+	ChamberMonsterServer._goalPosition = nil
+	ChamberMonsterServer._lastKnownPosition = nil
+	ChamberMonsterServer._patrolRoomId = nil
+	ChamberMonsterServer._patrolVisitedRoomIds = {}
+	ChamberMonsterServer._scanUntilClock = 0
+	clearAlerts()
 	MonsterRig.setEyeCharge(false)
 	MonsterRig.setRocketFlames(false)
 	MonsterRig.setHatchOpen(false)

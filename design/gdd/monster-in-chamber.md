@@ -1,7 +1,8 @@
 # Monster In Chamber (Full Game Loop)
 
-Status: Approved (2026-08-18) · Owner: game-designer · Fuses the monster,
-mutation voting, and survival rules into the procedural chamber run.
+Status: Approved (2026-08-18) · Revised 2026-08-18 (patrol/perception and
+the eye tell: §§1–8) · Owner: game-designer · Fuses the monster, mutation voting,
+and survival rules into the procedural chamber run.
 Depends on [procedural-chamber](procedural-chamber.md) (ADR-003); architecture
 in ADR-004.
 
@@ -11,9 +12,12 @@ The full run becomes: lobby ready-up → three procedural chambers → result �
 lobby. Each chamber opens with the monster standing dormant in its farthest
 room while the group votes a mutation onto it (chambers 1–2; chamber 3
 auto-attaches the last remaining part). After an assembly reveal and a
-5-second wake countdown, the monster hunts: it pathfinds the maze toward the
-nearest active player, slides doors open as it approaches, damages on
-contact, and uses its installed mutations as chase attacks. Players must
+5-second wake countdown, the monster wakes and patrols: it walks a circuit
+of the rooms whose relays are still unpressed, and only chases once it
+actually sees a player. Sight lost means it searches their last known
+position, then goes back to patrolling. In every mode it slides doors open
+as it approaches, damages on contact, and uses its installed mutations as
+chase attacks. Players must
 still press all relays and escape the exit. Clearing all three chambers wins
 the run; everyone captured fails it. A result screen frames the complete
 monster either way.
@@ -25,7 +29,14 @@ maze with it." The dormant monster looms while you vote, making the choice
 feel consequential and personal. The wake countdown converts the vote into
 dread. During the hunt the maze flips meaning: corridors you mapped calmly
 now have footsteps in them, doors you left open are escape routes, and the
-relay you saved for last is in *its* half of the map. Blame is social and
+relay you saved for last is in *its* half of the map. Because it patrols the
+relays you have not pressed, every remaining objective is a place you know
+it will come back to — and because it only chases what it can see, there is
+always a choice between the safe wait and the run for it.
+
+The chase itself has a shape now: the moment it spots you is a moment, and
+breaking line of sight buys hope rather than safety, because it still comes
+to where you were. Blame is social and
 funny: "YOU gave it Rocket Legs, now it outruns us."
 
 ## 3. Detailed Rules
@@ -38,11 +49,50 @@ funny: "YOU gave it Rocket Legs, now it outruns us."
   Belly vs the chamber-1 loser. Chamber 3: no vote — the one remaining
   mutation auto-attaches with "THE LAB MADE IT WORSE" attribution. The
   monster keeps all parts across chambers; it resets only when the run ends.
-- **Hunting:** the monster targets the nearest active (non-captured) player
-  by walk distance, repathing every `RepathSeconds`. It moves at
-  `WalkSpeedStuds` (below player speed 16 — outrunnable in the open, lethal
-  in dead ends). Any closed door within `DoorOpenRadiusStuds` of the monster
-  slides open (the lab obeys its creature; no hiding behind doors).
+- **Alert modes:** the monster is always in exactly one of Patrol,
+  Investigate, or Chase (`MonsterAlertMode`); `MonsterSenses` owns every
+  transition. It wakes into Patrol. Any closed door within
+  `DoorOpenRadiusStuds` slides open in every mode (the lab obeys its
+  creature; no hiding behind doors), and contact damage is live in every
+  mode — walking into a patrolling monster still costs Integrity.
+- **Perception:** a player is *sensed* when grid line of sight exists AND
+  either they are inside the forward vision cone (`SightConeDegrees` total,
+  centered on the monster's facing) within `SightRangeStuds`, or they are
+  within `ProximitySenseRadiusStuds` regardless of facing (you cannot stand
+  silently at its shoulder). Walls always hide: no line of sight, no
+  sensing, at any distance. Captured players are never sensed.
+- **Patrol:** with nobody sensed, the monster walks a circuit of the rooms
+  containing relays that are still unpressed, always heading for the nearest
+  room it has not yet swept this circuit; the circuit restarts when every
+  room has been swept. Once all relays are pressed there is nothing left to
+  guard, so the circuit becomes all relay rooms plus the exit room. On
+  arriving it pauses `PatrolPauseSeconds` and turns in place at
+  `PatrolScanDegreesPerSecond` — the scan is what catches players crossing
+  behind it. It moves at `PatrolSpeedMultiplier` of its chase speed, so
+  patrol reads as searching rather than charging. An unreachable patrol room
+  is marked swept and skipped.
+- **The tell:** an eye floats over the head of every player the monster can
+  currently sense — wide open, alarm red, and pulsing. When it loses them it
+  narrows, turns amber, and dims for as long as it is searching, then fades.
+  It is drawn on every client for every player (including yourself), through
+  walls, so being spotted is legible to the whole team: "it can see you, GO."
+  The shared truth is one replicated attribute per character
+  (`Attribute.MonsterAlert`, a `MonsterAlertMode` value, absent when the
+  monster is unaware) written by the server — the same model the flashlight
+  uses, so the tell costs no remotes and a client cannot fake being unseen.
+- **Chase:** sensing any active player switches to Chase immediately,
+  targeting the nearest sensed one and repathing every `RepathSeconds`. It
+  moves at `WalkSpeedStuds` (below sprint speed 20 — outrunnable by a
+  sprinting player, lethal to a walker and in dead ends). Mutation attacks
+  fire **only** in Chase.
+- **Investigate:** losing sight of the chase target switches to Investigate
+  for `LoseSightGraceSeconds`, during which the monster walks to the target's
+  last known position. Re-sensing anyone at any point resumes Chase. The
+  grace expiring, or arriving at the last known position and finding nobody,
+  drops it back to Patrol from wherever it is standing — after one last
+  `PatrolPauseSeconds` sweep of its cone at the give-up point, so hugging a
+  corner a few studs away is not a free escape. One corner is therefore
+  never enough to shake it.
 - **Contact damage:** an active player within `ContactRadiusStuds` of the
   monster loses 1 Integrity (`HitCause.Monster`), then has the standard
   protection window. Captured players are never targeted or hit.
@@ -80,10 +130,29 @@ funny: "YOU gave it Rocket Legs, now it outruns us."
   cells; sight exists iff every crossed cell is walkable, including both
   side cells of a diagonal crossing (the monster is wider than a corner
   gap). Used for path smoothing, the laser gate, and the dash-lane check.
+- **Vision cone:** with `look` the monster's flat facing unit vector and
+  `offset` the flat vector to the player, the player is inside the cone iff
+  `look · offset̂ ≥ cos(SightConeDegrees / 2)`. Sensing is flat (Y ignored),
+  so height never affects it. Full rule:
+  `sensed = hasLineOfSight AND (distance ≤ ProximitySenseRadiusStuds OR
+  (distance ≤ SightRangeStuds AND inside cone))`.
+- **Alert transitions:** `sensed → Chase` (grace refilled to
+  `LoseSightGraceSeconds`); `Chase AND NOT sensed → Investigate` (full grace,
+  undiminished by the transition tick); `Investigate AND (grace ≤ 0 OR
+  reached last known) → Patrol`; otherwise the mode holds and grace decays by
+  the tick delta. Grace is 0 in every mode but Investigate.
+- **Patrol goal:** the nearest room center (by flat distance) among rooms
+  holding an unpressed relay and not yet swept this circuit; "reached" means
+  within `PatrolArriveRadiusStuds`. With `RelayCount = 5` the circuit is at
+  most 5 rooms, so a full sweep at 0.72 × 13 ≈ 9.4 studs/s over a 240-stud
+  chamber is on the order of 1–2 minutes — comparable to the clear time,
+  which is what makes an unpressed relay feel guarded rather than owned.
 - **Movement:** per-frame (Heartbeat) glide along the smoothed path at
-  `speed = WalkSpeedStuds × (RocketSpeedMultiplier if installed else 1)`;
-  with defaults 13 × 1.2 = 15.6 — still below player 16, so a healthy
-  player escapes in a straight chase but loses ground at corners. The
+  `speed = WalkSpeedStuds × (RocketSpeedMultiplier if installed else 1) ×
+  (PatrolSpeedMultiplier outside Chase)`;
+  with defaults 13 × 1.2 = 15.6 chasing (below the 20 sprint, above the 10
+  walk: a sprinting player escapes in a straight chase, a walker loses
+  ground) and 15.6 × 0.72 ≈ 11.2 patrolling. The
   heading lerps toward the walk direction at `TurnSpeedDegreesPerSecond`
   (position stays exactly on the path; only the facing eases).
 - **Contact hit rate:** `applyHit` protection (1.25 s) bounds damage to at
@@ -97,9 +166,24 @@ funny: "YOU gave it Rocket Legs, now it outruns us."
 
 - **Solo player:** votes lock early (existing solo rule); the hunt targets
   the only player; capture = instant run fail (all captured).
-- **Target becomes captured mid-chase:** the monster retargets the nearest
-  remaining active player on the next repath tick; if none remain the run
-  has already failed.
+- **Target becomes captured mid-chase:** the captured player stops being
+  sensed, so the monster retargets the nearest remaining *sensed* player on
+  the next tick, or falls to Investigate/Patrol if it can see nobody. If
+  none remain active the run has already failed.
+- **Player hides and holds still:** hiding works — there is no hearing model
+  and no omniscience. Break line of sight or stay outside the cone and the
+  monster gives up after `LoseSightGraceSeconds`. Standing within
+  `ProximitySenseRadiusStuds` is not hiding, however close to a wall.
+- **Two players sensed at once:** it chases the nearest sensed one; the
+  other is free to press relays behind it. This is the intended team play.
+  Both wear the eye, however — the tell reports what the monster can see, not
+  who it picked, so the second player knows they are not safe either.
+- **Player sensed while the monster is mid-attack:** the attack lock and
+  movement lock are unchanged; perception keeps running, so the alert mode
+  is already correct when the attack releases.
+- **Patrol room unreachable:** a relay room with no BFS route (should not
+  occur — the planner guarantees a connected raster) is marked swept and
+  skipped, so patrol can never deadlock on it.
 - **Player leaves mid-hunt:** removed from targeting on the next repath; if
   the server empties, the chain aborts and everything resets to Waiting.
 - **Late joiner mid-hunt:** spawns at the chamber entrance with full
@@ -110,7 +194,9 @@ funny: "YOU gave it Rocket Legs, now it outruns us."
   Jars (outside the chamber) while their camera spectates an active player —
   deliberate reuse; revisit only if it reads as a bug in playtests.
 - **Vote during dormancy:** the monster is fully inert (no contact damage,
-  no attacks, no door-opening) until the wake countdown ends.
+  no attacks, no door-opening, no perception) until the wake countdown ends.
+- **All relays pressed:** patrol widens to every relay room plus the exit
+  room, so the escape run is contested rather than free.
 - **Attack fairness:** telegraphs never overlap (one attack lock); bombs use
   the standard fuse; the laser wedge is narrow (< 90°) and escapable by
   crossing it; every attack still leaves the standard protection window.
@@ -127,6 +213,9 @@ funny: "YOU gave it Rocket Legs, now it outruns us."
   AttackVisualsClient:** vote, assembly, result, telegraph rendering (as-is;
   telegraph payloads are position-based and chamber-agnostic).
 - **GameLoopServer:** owns the new per-chamber sequence.
+- **AlertEyeClient / `Attribute.MonsterAlert`:** draws the eye tell from the
+  per-character attribute the monster publishes. Purely presentational — the
+  hunt is unaffected if it is removed.
 - **Future dependents:** difficulty escalation pass; sound pass.
 
 ## 7. Tuning Knobs
@@ -141,6 +230,14 @@ All in `GameConfig.Monster`. Safe ranges keep the hunt outrunnable.
 | `RepathSeconds` | 0.5 | 0.25–1 | Chase accuracy vs cost |
 | `ContactRadiusStuds` | 5 | 4–7 | Contact hit reach |
 | `DoorOpenRadiusStuds` | 8 | 6–12 | How early doors yield to it |
+| `SightRangeStuds` | 55 | 30–80 | How far a clear line gets you spotted |
+| `SightConeDegrees` | 100 | 70–160 | Total forward cone; how flankable it is |
+| `ProximitySenseRadiusStuds` | 9 | 6–14 | Close-range awareness (keep > `ContactRadiusStuds`) |
+| `LoseSightGraceSeconds` | 4 | 2–8 | How long it pursues a lost target |
+| `PatrolSpeedMultiplier` | 0.72 | 0.5–1 | Patrol pace vs chase pace |
+| `PatrolArriveRadiusStuds` | 6 | 4–10 | "Reached" radius for patrol rooms and last known position |
+| `PatrolPauseSeconds` | 1.2 | 0–3 | Scan beat on arriving at a patrol room |
+| `PatrolScanDegreesPerSecond` | 70 | 30–140 | How fast it sweeps its cone while scanning |
 | `LaserSightRangeStuds` | 44 | 24–60 | Laser threat range |
 | `LaserCooldownSeconds` | 7 | 5–12 | Laser frequency |
 | `RocketSpeedMultiplier` | 1.2 | 1.1–1.45 | Post-Rocket chase speed (default keeps 13 × 1.2 < 16) |
@@ -150,6 +247,24 @@ All in `GameConfig.Monster`. Safe ranges keep the hunt outrunnable.
 
 Attack telegraph times/radii reuse the existing `GameConfig.LaserEye/
 RocketLegs/BombBelly` values (already tuned for readability).
+
+The eye tell has its own block, `GameConfig.AlertEye` — presentation only,
+nothing here changes the hunt.
+
+| Knob | Default | Safe range | Affects |
+|---|---|---|---|
+| `HeightStuds` | 3.1 | 2–4.5 | How far above the head the eye floats |
+| `WidthStuds` | 2.4 | 1.6–3.5 | Eye size |
+| `HeightScale` | 0.62 | 0.5–0.8 | Eye aspect (height as a fraction of width) |
+| `MaxDistanceStuds` | 140 | 60–250 | How far away the tell is still drawn |
+| `FadeSeconds` | 0.18 | 0.05–0.4 | Fade in/out and chase↔search blend time |
+| `SearchOpenFraction` | 0.42 | 0.25–0.7 | How far the eye narrows while searching |
+| `SearchAlpha` | 0.45 | 0.2–0.7 | How much it dims while searching |
+| `PulseScale` | 1.14 | 1–1.3 | Chase pulse depth (1 = no pulse) |
+| `PulseSeconds` | 0.9 | 0.4–2 | Chase pulse period |
+
+Colors (`ChaseIrisRGB`, `SearchIrisRGB`, `ScleraRGB`, `PupilRGB`,
+`OutlineRGB`) are in the same block.
 
 ## 8. Acceptance Criteria
 
@@ -161,17 +276,36 @@ Automated (TestEZ, blocking — `tests/unit/monstergame/`):
 2. `findPath` is deterministic for identical inputs.
 3. `hasLineOfSight` is true along an unobstructed straight corridor and
    false through a wall cell; symmetric in its endpoints.
+4. `MonsterSenses.canSense` is true for a player ahead within
+   `SightRangeStuds` with line of sight, false without line of sight at any
+   distance, false beyond `SightRangeStuds`, false directly behind, true
+   directly behind inside `ProximitySenseRadiusStuds`, and flips exactly at
+   the cone edge (one degree inside true, one degree outside false).
+5. `MonsterSenses.step` starts on Patrol, enters Chase on a sense, enters
+   Investigate with the full grace on losing sight, returns to Patrol when
+   the grace expires or the last known position is reached, resumes Chase on
+   re-sensing, and never mutates the state passed to it.
 
 Manual / scripted playthrough:
 
-4. Entering each chamber shows the vote with the dormant monster visible;
+6. Entering each chamber shows the vote with the dormant monster visible;
    nothing damages players until the wake countdown ends.
-5. Chamber 3 skips the vote and auto-attaches the final mutation with a
+7. Chamber 3 skips the vote and auto-attaches the final mutation with a
    callout.
-6. After the countdown the monster pursues, opens doors it approaches, and
-   contact costs exactly 1 Integrity per protection window.
-7. Installed mutations produce their telegraphed attacks during the hunt;
-   only one attack telegraphs at a time.
-8. All players captured → immediate Result (fail); clearing chamber 3 →
+8. After the countdown the monster patrols between the rooms holding
+   unpressed relays, pausing to scan at each, and does not walk at a player
+   it has not seen. It opens doors it approaches in every mode, and contact
+   costs exactly 1 Integrity per protection window.
+9. Stepping into its cone in line of sight starts a chase within a tick;
+   breaking line of sight sends it to the last known position and then back
+   to patrol; re-entering its view during that search resumes the chase.
+10. Being sensed puts a pulsing red eye over that player's head on every
+   client, including their own; losing sight narrows and dims it to amber for
+   the search, and it fades once the monster gives up. Every sensed player
+   wears one, not only the one being chased.
+11. Installed mutations produce their telegraphed attacks while it chases,
+   and only then — a patrolling monster never telegraphs; only one attack
+   telegraphs at a time.
+12. All players captured → immediate Result (fail); clearing chamber 3 →
    Result (win); both show the full monster and return to the lobby via the
    button, with the monster reset for the next run.

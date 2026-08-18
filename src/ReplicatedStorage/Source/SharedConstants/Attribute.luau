@@ -15,6 +15,7 @@ export type EnumType =
 	| "DeveloperProductId"
 	| "CoinBundleSize"
 	| "FlashlightOn"
+	| "MonsterAlert"
 -- TODO: Add your gameplay-specific attribute names here.
 -- | "MyAttribute"
 
@@ -30,6 +31,11 @@ local Attribute = {
 	-- Set on a character by FlashlightServer; every client reads it to show or
 	-- hide that player's beam.
 	FlashlightOn = "FlashlightOn" :: "FlashlightOn",
+	-- Set on a character by ChamberMonsterServer: how the monster currently
+	-- regards this player, as a MonsterAlertMode value ("Chase" while it can
+	-- see them, "Investigate" while it is searching for them). Absent when the
+	-- monster is unaware of them. Every client reads it to show the eye tell.
+	MonsterAlert = "MonsterAlert" :: "MonsterAlert",
 	-- TODO: Add your gameplay-specific attribute names here.
 	-- MyAttribute = "MyAttribute" :: "MyAttribute",
 }

@@ -84,7 +84,10 @@ local GameConfig = {
 		WallHeightStuds = 14, -- room/corridor interior height; safe 10–20
 		HallHeightStuds = 24, -- hall interior height; safe 16–32
 		RelayCount = 5, -- relays to press before the exit unlocks; safe 3–8 (< room count)
-		DoorOpenSeconds = 0.4, -- interior door slide time; safe 0.2–0.8
+		DoorOpenSeconds = 3, -- full interior door slide time; safe 1.5–4
+		DoorJamChance = 0.2, -- chance a door jams partway on its first open; safe 0–0.5
+		DoorJamProgressMin = 0.35, -- earliest jam point as a fraction of the slide
+		DoorJamProgressMax = 0.6, -- latest jam point as a fraction of the slide
 		MaxRetries = 8, -- seed+1 regeneration attempts before asserting
 		CenterZOffsetStuds = -320, -- chamber center sits this far north of the arena center
 	},
@@ -129,6 +132,27 @@ local GameConfig = {
 		OffsetStuds = 1.2, -- how far ahead of the head the emitter sits, keeping the holder out of their own beam; safe 0.8–2
 	},
 
+	AlertEye = {
+		-- The "it has seen you" tell (AlertEyeClient): an eye floating over the
+		-- head of every player the monster can currently see, and over the
+		-- players it is searching for after losing them. Driven entirely by
+		-- Attribute.MonsterAlert, which the server publishes per character.
+		HeightStuds = 3.1, -- how far above the head the eye floats; safe 2–4.5
+		WidthStuds = 2.4, -- billboard width in studs; safe 1.6–3.5
+		HeightScale = 0.62, -- billboard height as a fraction of its width; safe 0.5–0.8
+		MaxDistanceStuds = 140, -- beyond this it is not drawn at all; safe 60–250
+		FadeSeconds = 0.18, -- fade in/out time; keep short — the spot itself is instant; safe 0.05–0.4
+		ChaseIrisRGB = { 255, 45, 45 }, -- seen right now: alarm red
+		SearchIrisRGB = { 255, 176, 48 }, -- being searched for: amber, it lost you
+		ScleraRGB = { 244, 240, 236 },
+		PupilRGB = { 12, 10, 12 },
+		OutlineRGB = { 8, 7, 9 }, -- keeps the eye readable against a lit wall
+		SearchOpenFraction = 0.42, -- how far the eye narrows while searching; safe 0.25–0.7
+		SearchAlpha = 0.45, -- how much it dims while searching (0 = solid, 1 = gone); safe 0.2–0.7
+		PulseScale = 1.14, -- peak size of the chase pulse; safe 1–1.3 (1 = no pulse)
+		PulseSeconds = 0.9, -- one full pulse cycle; safe 0.4–2
+	},
+
 	Monster = {
 		-- Chamber hunt (design/gdd/monster-in-chamber.md, ADR-004).
 		WakeCountdownSeconds = 5, -- dread beat between assembly and the hunt; safe 3–10
@@ -137,6 +161,22 @@ local GameConfig = {
 		RepathSeconds = 0.5, -- BFS repath interval; safe 0.25–1
 		ContactRadiusStuds = 5, -- body-contact hit reach; safe 4–7
 		DoorOpenRadiusStuds = 8, -- closed doors slide open inside this radius; safe 6–12
+
+		-- Perception (MonsterSenses). The monster only chases what it can
+		-- actually perceive: grid line of sight plus either the forward cone or
+		-- the close-range "felt you" radius. Wider cone / longer range = less
+		-- room to flank it.
+		SightRangeStuds = 55, -- how far it can see down a clear line; safe 30–80
+		SightConeDegrees = 100, -- TOTAL forward cone (±50° off its facing); safe 70–160
+		ProximitySenseRadiusStuds = 9, -- felt regardless of facing; safe 6–14 (keep above ContactRadiusStuds)
+		LoseSightGraceSeconds = 4, -- pursues the last known position this long after losing sight; safe 2–8
+
+		-- Patrol (no one sensed): a circuit of the rooms whose relay is still
+		-- unpressed, so its territory shrinks onto what players still need.
+		PatrolSpeedMultiplier = 0.72, -- slower than the chase, so patrol reads as searching; safe 0.5–1
+		PatrolArriveRadiusStuds = 6, -- counts as "reached" the patrol room / last known position; safe 4–10
+		PatrolPauseSeconds = 1.2, -- scan-in-place beat on arriving at a patrol room; safe 0–3
+		PatrolScanDegreesPerSecond = 70, -- how fast it turns while scanning (facing gates sight); safe 30–140
 		LaserSightRangeStuds = 44, -- line-of-sight gate for the laser; safe 24–60
 		LaserCooldownSeconds = 7, -- safe 5–12
 		RocketSpeedMultiplier = 1.2, -- with Rocket Legs installed (13 x 1.2 = 15.6, still under a 20 sprint); safe 1.1-1.45
