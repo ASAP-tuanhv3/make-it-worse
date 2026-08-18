@@ -51,6 +51,8 @@ local GameString = {
 	TheMonster = "THE MONSTER",
 	ChamberDoorPromptAction = "OPEN",
 	ChamberDoorPromptObject = "DOOR",
+	ChamberDoorJammedPromptAction = "FORCE",
+	ChamberDoorJammedPromptObject = "JAMMED DOOR",
 	ChamberRelayPromptAction = "PRESS RELAY",
 	ChamberRelayPromptObject = "RELAY",
 

@@ -35,8 +35,20 @@ stalks these halls.
 - The chamber is fully enclosed: floor, outer walls, ceilings. Rooms connect
   to corridors and to each other only through doorways.
 - Every interior doorway has a **sliding door**, closed by default, opened by
-  a ProximityPrompt ("OPEN"). Once opened, a door stays open for the rest of
-  the run. Doors are opaque — players cannot see through a closed door.
+  a ProximityPrompt ("OPEN"). The door slides up over `DoorOpenSeconds`
+  (6 s) — slow enough that the doorway is a commitment, not a reflex. It
+  blocks movement and sight for the whole slide. Once fully open, a door
+  stays open for the rest of the run. Doors are opaque — players cannot see
+  through a closed door.
+- **Door jams.** On its first open, a door has a `DoorJamChance` (20%) of
+  seizing partway (`DoorJamProgressMin`–`DoorJamProgressMax`, 35–60% of the
+  travel). It stops there, still blocking the doorway, and the prompt returns
+  reading "FORCE / JAMMED DOOR". Triggering it again always finishes the
+  slide — a door jams at most once, so a player can never be sealed in. The
+  remaining travel takes the remaining share of `DoorOpenSeconds`, so a jammed
+  door costs the same 6 s of motion plus the player's reaction time.
+- The monster **forces** doors: its own opens skip the jam roll and also
+  finish a door a player left jammed.
 - **5 relay buttons** are wall-mounted in 5 distinct rooms, never in the
   entrance room, chosen to maximize spread. Each has a ProximityPrompt
   ("PRESS RELAY"). Pressing is one-time: the button turns from red to green
@@ -128,8 +140,14 @@ minutes with exploration, matching the medium-scale target.
 - **Generation failure (unreachable room / overlap):** planner retries with
   `seed + 1` up to 8 times; a hard assert fires if all retries fail (should
   never happen — connectivity is by construction).
-- **Door prompt spammed:** opening an already-open door is a no-op; the
-  prompt is removed after the open tween starts.
+- **Door prompt spammed:** the prompt is disabled while the door is sliding
+  and re-triggering a moving or fully open door is a no-op; the prompt is
+  destroyed only once the door is fully open.
+- **Player walks away from a jammed door:** it stays jammed and blocking
+  indefinitely; the prompt waits. Any later trigger (player or monster)
+  completes it.
+- **Chamber torn down mid-slide:** the tween's completion handler bails when
+  the door part has left the DataModel, so no state is written after teardown.
 - **Exit touched before all relays pressed:** impossible — the door is closed
   and collidable; the trigger sits outside the closed door plane.
 
@@ -166,7 +184,10 @@ All in `GameConfig.Chamber`. Safe ranges preserve generation validity.
 | `WallHeightStuds` | 14 | 10–20 | Interior scale |
 | `HallHeightStuds` | 24 | 16–32 | Hall grandeur |
 | `RelayCount` | 5 | 3–8 (< room count) | Chamber length / teamwork |
-| `DoorOpenSeconds` | 0.4 | 0.2–0.8 | Door feel |
+| `DoorOpenSeconds` | 6 | 3–8 | Door feel / commitment cost |
+| `DoorJamChance` | 0.2 | 0–0.5 | How often doors betray you |
+| `DoorJamProgressMin` | 0.35 | 0.2–0.5 | Earliest jam point |
+| `DoorJamProgressMax` | 0.6 | 0.5–0.8 | Latest jam point |
 | `MaxRetries` | 8 | 4–16 | Generation robustness |
 
 ## 8. Acceptance Criteria
@@ -191,5 +212,10 @@ Manual (Studio playtest):
    announcements appear; exit unlocks and opens on the 5th press; walking
    through the exit returns everyone to the lobby.
 9. Two consecutive runs produce visibly different chambers.
-10. A closed door fully blocks sight and movement; ceilings enclose the
+10. Opening a door takes ~6 s from trigger to fully open, and the doorway is
+    impassable for the whole slide.
+11. Over ~50 first opens, roughly 1 in 5 doors jams partway; a jammed door
+    stays blocking, shows the "FORCE" prompt, and a second trigger always
+    opens it fully. No door jams twice.
+12. A closed door fully blocks sight and movement; ceilings enclose the
     chamber (no seeing over walls).

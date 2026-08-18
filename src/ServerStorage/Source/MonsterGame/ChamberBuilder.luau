@@ -5,7 +5,8 @@
 	  - one floor slab, greedy-merged wall boxes over every solid cell
 	  - per-room ceilings (halls taller, with clerestory bands), merged
 	    corridor ceilings, a lamp per room/corridor slab
-	  - a sliding door with a ProximityPrompt on every doorway
+	  - a sliding door with a ProximityPrompt on every doorway (slow slide,
+	    with a chance to jam partway on the first open)
 	  - wall-mounted relay buttons (red -> green)
 	  - one oversized exit door with a status light, its alcove carved into
 	    the wall, and a touch trigger just past it
@@ -42,13 +43,20 @@ local LAMP_COLOR = Color3.fromRGB(235, 170, 105) -- lobby-warm amber, dimmed
 local LAMP_HOOD_COLOR = Color3.fromRGB(26, 27, 31) -- shade that keeps light off the ceiling
 
 local DOOR_THICKNESS = 1
+local DOOR_SLIDE_INSET = 0.6 -- studs of door left showing at the top when open
+local DOOR_RANDOM = Random.new() -- jam rolls; unseeded so runs never repeat
 local DOOR_PROMPT_DISTANCE = 10
 local RELAY_PROMPT_DISTANCE = 8
 
 export type DoorHandle = {
 	part: Part,
 	prompt: ProximityPrompt,
+	closedCFrame: CFrame,
+	--- Fraction of the upward slide already travelled (0 closed, 1 fully open).
+	openProgress: number,
 	isOpen: boolean,
+	isSliding: boolean,
+	hasJammed: boolean,
 }
 
 export type RelayHandle = {
@@ -262,7 +270,15 @@ local function buildDoor(
 	prompt.Style = Enum.ProximityPromptStyle.Default
 	prompt.Parent = door
 
-	return { part = door, prompt = prompt, isOpen = false }
+	return {
+		part = door,
+		prompt = prompt,
+		closedCFrame = door.CFrame,
+		openProgress = 0,
+		isOpen = false,
+		isSliding = false,
+		hasJammed = false,
+	}
 end
 
 local function buildRelay(
@@ -599,22 +615,59 @@ function ChamberBuilder.getNextSpawnCFrame(): CFrame
 	return spawnCFrame
 end
 
---- Slide an interior door up into its frame; it stays open.
-function ChamberBuilder.openDoor(door: DoorHandle)
-	if door.isOpen then
-		return
-	end
-	door.isOpen = true
-	door.prompt:Destroy()
+--- Slide a door from its current height to `targetProgress` of the full
+--- travel. Duration is proportional to the distance left, so a jammed door
+--- resumed later still costs `DoorOpenSeconds` of total travel time.
+local function slideDoorTo(door: DoorHandle, targetProgress: number, onArrived: () -> ())
+	local travelStuds = door.part.Size.Y - DOOR_SLIDE_INSET
+	local remaining = targetProgress - door.openProgress
 	local tween = TweenService:Create(
 		door.part,
-		TweenInfo.new(GameConfig.Chamber.DoorOpenSeconds, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-		{ CFrame = door.part.CFrame + Vector3.new(0, door.part.Size.Y - 0.6, 0) }
+		TweenInfo.new(GameConfig.Chamber.DoorOpenSeconds * remaining, Enum.EasingStyle.Linear),
+		{ CFrame = door.closedCFrame + Vector3.new(0, travelStuds * targetProgress, 0) }
 	)
-	tween.Completed:Once(function()
-		door.part.CanCollide = false
+	tween.Completed:Once(function(playbackState: Enum.PlaybackState)
+		if playbackState ~= Enum.PlaybackState.Completed or door.part.Parent == nil then
+			return
+		end
+		door.openProgress = targetProgress
+		door.isSliding = false
+		onArrived()
 	end)
 	tween:Play()
+end
+
+--- Slide an interior door up into its frame over `DoorOpenSeconds`; it stays
+--- open. A door has a `DoorJamChance` of seizing partway on its first open —
+--- it stops, the prompt comes back, and the player has to trigger it again to
+--- force the rest of the way. `force` skips the jam roll: the monster shoulders
+--- doors aside, and it also frees a door a player left jammed.
+function ChamberBuilder.openDoor(door: DoorHandle, force: boolean?)
+	if door.isOpen or door.isSliding then
+		return
+	end
+	door.isSliding = true
+	door.prompt.Enabled = false
+
+	local chamber = GameConfig.Chamber
+	local targetProgress = 1
+	if not force and not door.hasJammed and DOOR_RANDOM:NextNumber() < chamber.DoorJamChance then
+		door.hasJammed = true
+		targetProgress = DOOR_RANDOM:NextNumber(chamber.DoorJamProgressMin, chamber.DoorJamProgressMax)
+	end
+
+	slideDoorTo(door, targetProgress, function()
+		if door.openProgress >= 1 then
+			door.isOpen = true
+			door.part.CanCollide = false
+			door.prompt:Destroy()
+			return
+		end
+		-- Jammed: the doorway is still blocked, so hand the prompt back.
+		door.prompt.ActionText = GameString.ChamberDoorJammedPromptAction
+		door.prompt.ObjectText = GameString.ChamberDoorJammedPromptObject
+		door.prompt.Enabled = true
+	end)
 end
 
 --- Turn a relay green. Rules (once-only, counting) live in ChamberServer.
