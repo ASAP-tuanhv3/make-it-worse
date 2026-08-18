@@ -98,6 +98,33 @@ local GameConfig = {
 		CenterZOffsetStuds = -320, -- chamber center sits this far north of the arena center
 	},
 
+	Relay = {
+		-- Pressing a relay is a commitment, not a tap. The hold is long enough
+		-- to be interrupted, and starting it broadcasts your position: the
+		-- monster is called to this exact spot
+		-- (design/gdd/procedural-chamber.md).
+		HoldSeconds = 3.5, -- full hold to power a relay; safe 2–6
+		-- The call fires on the FIRST frame of the hold, not on completion, so
+		-- the hold is the dread window rather than a delay before one. Letting
+		-- go loses every bit of progress; it does not recall the monster.
+		SummonGraceSeconds = 14, -- how long it hunts the called spot before giving up; must exceed Monster.LoseSightGraceSeconds or it quits mid-walk; safe 8–25
+		SummonOncePerRelay = true, -- a failed hold cannot ring the same bell twice (only a call that actually landed counts)
+
+		-- The "you are calling it here" tell. Server-built and replicated, so
+		-- none of it costs a remote.
+		CallLightRGB = { 255, 96, 40 }, -- relay light + highlight while the call goes out
+		CallPulseHz = 3.4, -- alarm pulse rate of the relay light; safe 1–6
+		CallBeaconHeightStuds = 11, -- column of light standing over the called relay; safe 6–18
+		CallBeaconRadiusStuds = 0.55, -- column thickness; safe 0.25–1.5
+		CallRingCount = 3, -- rings travelling outward across the floor at once; safe 1–5
+		CallRingPeriodSeconds = 1.15, -- time for one ring to reach full radius; safe 0.6–2
+		CallRingMaxRadiusStuds = 22, -- how far a ring travels before it dies; safe 10–40
+		CallRingSegments = 12, -- blocks per ring; higher = rounder and costlier on mobile; safe 8–24
+		CallRingThicknessStuds = 0.35,
+		CallDroneStartSpeed = 0.72, -- drone PlaybackSpeed at hold start, climbing to...
+		CallDroneEndSpeed = 1.65, -- ...this as the hold completes; safe 1.2–2.4
+	},
+
 	Lighting = {
 		-- Global horror mood (applied once at server start by HorrorLighting).
 		-- The place uses an Atmosphere instance, so distance falloff is tuned

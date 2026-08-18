@@ -49,6 +49,14 @@ local STAMINA_TAR_LOCKED_COLOR = Color3.fromRGB(96, 92, 112) -- tar is holding t
 local SPRINT_BUTTON_COLOR = Color3.fromRGB(60, 70, 100)
 local FLASHLIGHT_ON_COLOR = Color3.fromRGB(255, 244, 214)
 local FLASHLIGHT_OFF_COLOR = Color3.fromRGB(110, 116, 140)
+local RELAY_CALL_COLOR = Color3.fromRGB(
+	GameConfig.Relay.CallLightRGB[1],
+	GameConfig.Relay.CallLightRGB[2],
+	GameConfig.Relay.CallLightRGB[3]
+)
+local RELAY_CALL_TRACK_COLOR = Color3.fromRGB(48, 30, 24)
+local RELAY_CALL_HEARD_AT = 0.3 -- fraction of the hold after which the text turns to "IT HEARD YOU"
+local RELAY_CALL_LOST_SECONDS = 1.6 -- how long "YOU RANG IT FOR NOTHING" stays up
 local HIT_TEXT_SECONDS = 2
 
 local localPlayer = Players.LocalPlayer :: Player
@@ -69,6 +77,10 @@ UISurvivalHud._capturedTitleLabel = nil :: TextLabel?
 UISurvivalHud._spectatingLabel = nil :: TextLabel?
 UISurvivalHud._offscreenArrow = nil :: TextLabel?
 UISurvivalHud._staminaFill = nil :: Frame?
+UISurvivalHud._relayCallLabel = nil :: TextLabel?
+UISurvivalHud._relayCallTrack = nil :: Frame?
+UISurvivalHud._relayCallFill = nil :: Frame?
+UISurvivalHud._relayCallLostToken = 0 -- invalidates a pending "rang it for nothing" hide
 UISurvivalHud._flashlightButton = nil :: TextButton?
 UISurvivalHud._flashlightHintLabel = nil :: TextLabel?
 UISurvivalHud._renderConnection = nil :: RBXScriptConnection?
@@ -209,6 +221,43 @@ function UISurvivalHud.setup(parent: Instance)
 		strokeColor = Color3.fromRGB(10, 10, 16),
 	})
 	;(UISurvivalHud._offscreenArrow :: TextLabel).Visible = false
+
+	-- Relay hold: the loudest thing on the HUD, because holding a relay is the
+	-- loudest thing you can do in the chamber.
+	UISurvivalHud._relayCallLabel = UIBuilder.createLabel({
+		name = "RelayCallText",
+		parent = screenGui,
+		text = GameString.RelayCalling,
+		size = UDim2.fromScale(0.6, 0.05),
+		position = UDim2.fromScale(0.5, 0.78),
+		anchorPoint = Vector2.new(0.5, 0.5),
+		textColor = RELAY_CALL_COLOR,
+		font = Enum.Font.GothamBlack,
+		strokeColor = Color3.fromRGB(10, 10, 16),
+	})
+	;(UISurvivalHud._relayCallLabel :: TextLabel).Visible = false
+
+	UISurvivalHud._relayCallTrack = UIBuilder.createFrame({
+		name = "RelayCallTrack",
+		parent = screenGui,
+		size = UDim2.new(0.3, 0, 0, 10),
+		position = UDim2.fromScale(0.5, 0.83),
+		anchorPoint = Vector2.new(0.5, 0.5),
+		backgroundColor = RELAY_CALL_TRACK_COLOR,
+		backgroundTransparency = 0.25,
+		cornerRadius = 5,
+	})
+	;(UISurvivalHud._relayCallTrack :: Frame).Visible = false
+
+	UISurvivalHud._relayCallFill = UIBuilder.createFrame({
+		name = "RelayCallFill",
+		parent = UISurvivalHud._relayCallTrack :: Frame,
+		size = UDim2.fromScale(0, 1),
+		position = UDim2.fromScale(0, 0.5),
+		anchorPoint = Vector2.new(0, 0.5),
+		backgroundColor = RELAY_CALL_COLOR,
+		cornerRadius = 5,
+	})
 
 	-- Sprint stamina meter (bottom center, above the mobile controls)
 	local staminaTrack = UIBuilder.createFrame({
@@ -530,6 +579,52 @@ end
 
 	@param isOn -- flashlight currently lit
 --]]
+--[[
+	The local player's relay hold (RelayCallClient.holdChanged).
+
+	@param progress -- 0..1 through the hold, or nil the moment it ends
+	@param wasCompleted -- only meaningful when progress is nil: true if the
+	       relay was actually powered, false if the hold was let go early
+]]
+function UISurvivalHud.setRelayCall(progress: number?, wasCompleted: boolean?)
+	local label = UISurvivalHud._relayCallLabel :: TextLabel?
+	local track = UISurvivalHud._relayCallTrack :: Frame?
+	local fill = UISurvivalHud._relayCallFill :: Frame?
+	if not label or not track or not fill then
+		return
+	end
+
+	UISurvivalHud._relayCallLostToken += 1
+
+	if progress then
+		label.Visible = true
+		label.Text = if progress >= RELAY_CALL_HEARD_AT then GameString.RelayCallHeard else GameString.RelayCalling
+		label.TextColor3 = RELAY_CALL_COLOR
+		track.Visible = true
+		fill.Size = UDim2.fromScale(math.clamp(progress, 0, 1), 1)
+		return
+	end
+
+	track.Visible = false
+	fill.Size = UDim2.fromScale(0, 1)
+
+	if wasCompleted == false then
+		-- Called it, got nothing: name the mistake before the banner goes away.
+		local token = UISurvivalHud._relayCallLostToken
+		label.Visible = true
+		label.Text = GameString.RelayCallLost
+		label.TextColor3 = HIT_TEXT_COLOR
+		task.delay(RELAY_CALL_LOST_SECONDS, function()
+			if UISurvivalHud._relayCallLostToken == token and label.Parent then
+				label.Visible = false
+			end
+		end)
+		return
+	end
+
+	label.Visible = false
+end
+
 function UISurvivalHud.setFlashlight(isOn: boolean)
 	local button = UISurvivalHud._flashlightButton
 	if button then

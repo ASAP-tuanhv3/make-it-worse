@@ -31,6 +31,7 @@ local AttackVisualsClient = require(ReplicatedStorage.Source.MonsterGame.Client.
 local StaminaClient = require(ReplicatedStorage.Source.MonsterGame.Client.StaminaClient)
 local FlashlightClient = require(ReplicatedStorage.Source.MonsterGame.Client.FlashlightClient)
 local AlertEyeClient = require(ReplicatedStorage.Source.MonsterGame.Client.AlertEyeClient)
+local RelayCallClient = require(ReplicatedStorage.Source.MonsterGame.Client.RelayCallClient)
 local CameraDirector = require(ReplicatedStorage.Source.MonsterGame.Client.CameraDirector)
 local UIAnnouncement = require(ReplicatedStorage.Source.UI.UILayers.UIAnnouncement)
 local UIMutationVote = require(ReplicatedStorage.Source.UI.UILayers.UIMutationVote)
@@ -366,6 +367,7 @@ function MonsterGameClient.start()
 	StaminaClient.start()
 	FlashlightClient.start()
 	AlertEyeClient.start()
+	RelayCallClient.start()
 
 	UISurvivalHud.nextSurvivorRequested:Connect(function()
 		cycleSpectateTarget(MonsterGameClient._latestSnapshot)
@@ -385,6 +387,12 @@ function MonsterGameClient.start()
 	)
 	UISurvivalHud.sprintHoldChanged:Connect(function(isHeld: any)
 		StaminaClient.setTouchSprintHeld(isHeld :: boolean)
+	end)
+
+	-- Relay holds: RelayCallClient draws the world-space broadcast for every
+	-- relay anyone is holding; the HUD only ever shows the local player's own.
+	RelayCallClient.holdChanged:Connect(function(progress: any, wasCompleted: any)
+		UISurvivalHud.setRelayCall(progress :: number?, wasCompleted :: boolean?)
 	end)
 
 	-- Flashlight: keyboard/gamepad input lives in FlashlightClient; the HUD

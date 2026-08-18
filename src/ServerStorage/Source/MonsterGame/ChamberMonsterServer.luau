@@ -1292,6 +1292,51 @@ function ChamberMonsterServer.release()
 	end)
 end
 
+--[[
+	A relay hold has broadcast a position: come here. The call becomes an
+	Investigate pointed at the relay with a longer window than a lost-sight
+	search (GameConfig.Relay.SummonGraceSeconds), so from the next think tick
+	on it is handled by exactly the same code as any other search — it walks
+	there, hunts the spot, and gives up on arrival or when the window closes.
+
+	Ignored before the hunt starts, and ignored while chasing: it already has
+	somebody and does not need the bell. Returns true only when the call landed,
+	so ChamberServer knows whether the relay actually spent its one call.
+
+	@param position -- the relay's world position
+	@param caller -- who is holding it, marked so the amber search eye names them
+]]
+function ChamberMonsterServer.summonTo(position: Vector3, caller: Player?): boolean
+	if not ChamberMonsterServer._hunting then
+		return false
+	end
+	if ChamberMonsterServer._alert.mode == MonsterAlertMode.Chase then
+		return false
+	end
+
+	ChamberMonsterServer._alert =
+		MonsterSenses.lure(ChamberMonsterServer._alert, GameConfig.Relay.SummonGraceSeconds)
+	ChamberMonsterServer._lastKnownPosition = position
+	-- Drop whatever it was doing: break off a patrol scan mid-turn and repath
+	-- from here, so the answer to the call is immediate and visible.
+	ChamberMonsterServer._forceRepath = true
+	ChamberMonsterServer._scanUntilClock = 0
+	ChamberMonsterServer._patrolRoomId = nil
+	ChamberMonsterServer._path = {}
+	ChamberMonsterServer._pathIndex = 1
+
+	-- The caller wears the amber "it is searching for you" eye: the call is
+	-- personal, and the rest of the team can see whose idea it was.
+	if caller then
+		ChamberMonsterServer._searchedPlayers[caller] = true
+	end
+
+	-- It answers out loud from wherever it is, so distance and walls tell the
+	-- room how much time that hold just cost.
+	SoundManager:PlayLocalSound(SoundName.MonsterGrowl, MonsterRig.getRootPart())
+	return true
+end
+
 --- The monster's current alert mode (Patrol / Investigate / Chase).
 function ChamberMonsterServer.getAlertMode(): MonsterAlertMode.EnumType
 	return ChamberMonsterServer._alert.mode

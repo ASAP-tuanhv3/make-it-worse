@@ -4,7 +4,7 @@
 	The monster's perception and alert state machine
 	(design/gdd/monster-in-chamber.md, ADR-004).
 
-	Two pure pieces, both free of Roblox instance dependencies so they can be
+	Three pure pieces, all free of Roblox instance dependencies so they can be
 	unit-tested headlessly:
 
 	  - canSense: is this player perceivable right now? A player is sensed
@@ -17,6 +17,9 @@
 	    survives LoseSightGraceSeconds or until the monster reaches their
 	    last known position — whichever comes first — so a single corner is
 	    not enough to shake it.
+	  - lure: a relay hold calls the monster to a spot it has never seen a
+	    player at. It reuses Investigate rather than adding a fourth mode, so
+	    the call ends through exactly the same paths a lost-sight search does.
 
 	Tuning defaults to GameConfig.Monster, but canSense accepts a SenseConfigType
 	so a second, differently-eyed senser can reuse the same geometry: the Third
@@ -148,6 +151,34 @@ function MonsterSenses.step(
 	end
 
 	return MonsterSenses.newState()
+end
+
+--[[
+	Calls the monster to a point where it has not seen anybody — a relay hold
+	broadcasting the presser's position (design/gdd/procedural-chamber.md).
+
+	Investigate already means "walk to a remembered point and hunt around it",
+	so a call is simply that mode with a longer window; the caller is
+	responsible for pointing lastKnownPosition at the relay. From there `step`
+	ends the call exactly as it ends a normal search: on arrival, on the grace
+	expiring, or by upgrading to Chase the moment it actually sees someone.
+
+	A live chase outranks the call — it already has a target and does not need
+	the bell — so the state comes back untouched in that case.
+
+	@param state -- previous alert state
+	@param graceSeconds -- how long to hunt the called point before giving up
+	@return the next alert state
+]]
+function MonsterSenses.lure(state: StateType, graceSeconds: number): StateType
+	if state.mode == MonsterAlertMode.Chase then
+		return state
+	end
+
+	return {
+		mode = MonsterAlertMode.Investigate,
+		graceRemaining = graceSeconds,
+	}
 end
 
 return MonsterSenses

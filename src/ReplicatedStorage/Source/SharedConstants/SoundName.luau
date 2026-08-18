@@ -10,6 +10,7 @@
 export type EnumType =
 	"ChamberAmbience"
 	| "MonsterBreathLoop"
+	| "RelayCall"
 	| "MonsterChase"
 	| "MonsterGrowl"
 	| "MonsterHit"
@@ -22,6 +23,9 @@ local SoundName = {
 	-- Looped
 	ChamberAmbience = "ChamberAmbience" :: "ChamberAmbience",
 	MonsterBreathLoop = "MonsterBreathLoop" :: "MonsterBreathLoop",
+	-- The drone under a relay hold. Its PlaybackSpeed is ramped by the caller
+	-- as the hold fills, so it has to be a loop rather than a one-shot.
+	RelayCall = "RelayCall" :: "RelayCall",
 
 	-- Monster one-shots
 	MonsterChase = "MonsterChase" :: "MonsterChase",

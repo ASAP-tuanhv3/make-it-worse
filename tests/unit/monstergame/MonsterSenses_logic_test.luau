@@ -228,4 +228,89 @@ return function()
             expect(patrolling.graceRemaining).to.equal(0)
         end)
     end)
+
+    describe("MonsterSenses.lure", function()
+        local LURE_SECONDS = GameConfig.Relay.SummonGraceSeconds
+
+        it("test_lure_while_patrolling_starts_investigating_with_the_given_grace", function()
+            -- Arrange
+            local patrolling = MonsterSenses.newState()
+
+            -- Act: a relay hold calls it to a point it has never seen a player at
+            local state = MonsterSenses.lure(patrolling, LURE_SECONDS)
+
+            -- Assert
+            expect(state.mode).to.equal(MonsterAlertMode.Investigate)
+            expect(state.graceRemaining).to.equal(LURE_SECONDS)
+        end)
+
+        it("test_lure_grace_outlasts_a_normal_lost_sight_investigation", function()
+            -- The call has to survive the walk across a chamber, so it must be
+            -- the longer of the two windows or the monster gives up en route.
+
+            -- Act / Assert
+            expect(LURE_SECONDS > GameConfig.Monster.LoseSightGraceSeconds).to.equal(true)
+        end)
+
+        it("test_lure_while_chasing_is_ignored", function()
+            -- Arrange: it already has someone in its sights
+            local chasing = MonsterSenses.step(MonsterSenses.newState(), TICK_SECONDS, SENSED, NOT_REACHED)
+
+            -- Act: the bell rings somewhere else
+            local state = MonsterSenses.lure(chasing, LURE_SECONDS)
+
+            -- Assert: a live chase outranks the call
+            expect(state.mode).to.equal(MonsterAlertMode.Chase)
+            expect(state.graceRemaining).to.equal(GameConfig.Monster.LoseSightGraceSeconds)
+        end)
+
+        it("test_lure_while_investigating_refreshes_the_grace", function()
+            -- Arrange: mid-search, most of the grace already burned off
+            local state = MonsterSenses.step(MonsterSenses.newState(), TICK_SECONDS, SENSED, NOT_REACHED)
+            state = MonsterSenses.step(state, TICK_SECONDS, UNSEEN, NOT_REACHED)
+            state = MonsterSenses.step(state, GameConfig.Monster.LoseSightGraceSeconds / 2, UNSEEN, NOT_REACHED)
+
+            -- Act
+            state = MonsterSenses.lure(state, LURE_SECONDS)
+
+            -- Assert
+            expect(state.mode).to.equal(MonsterAlertMode.Investigate)
+            expect(state.graceRemaining).to.equal(LURE_SECONDS)
+        end)
+
+        it("test_lure_then_step_decays_back_to_patrol_when_nothing_is_there", function()
+            -- Arrange
+            local state = MonsterSenses.lure(MonsterSenses.newState(), LURE_SECONDS)
+
+            -- Act: it walks the whole way and finds an empty room
+            state = MonsterSenses.step(state, LURE_SECONDS + TICK_SECONDS, UNSEEN, NOT_REACHED)
+
+            -- Assert
+            expect(state.mode).to.equal(MonsterAlertMode.Patrol)
+            expect(state.graceRemaining).to.equal(0)
+        end)
+
+        it("test_lure_then_sensing_a_player_starts_the_chase", function()
+            -- Arrange: called to the relay, and the caller is still standing there
+            local state = MonsterSenses.lure(MonsterSenses.newState(), LURE_SECONDS)
+
+            -- Act
+            state = MonsterSenses.step(state, TICK_SECONDS, SENSED, NOT_REACHED)
+
+            -- Assert
+            expect(state.mode).to.equal(MonsterAlertMode.Chase)
+        end)
+
+        it("test_lure_never_mutates_the_previous_state", function()
+            -- Arrange
+            local patrolling = MonsterSenses.newState()
+
+            -- Act
+            MonsterSenses.lure(patrolling, LURE_SECONDS)
+
+            -- Assert
+            expect(patrolling.mode).to.equal(MonsterAlertMode.Patrol)
+            expect(patrolling.graceRemaining).to.equal(0)
+        end)
+    end)
 end

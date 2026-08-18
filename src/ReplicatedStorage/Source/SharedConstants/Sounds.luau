@@ -21,6 +21,10 @@ local sounds: { [string]: SoundEntry } = {
 	-- helpers warn and bail, because a looped one-shot never ends.
 	["ChamberAmbience"] = { SoundId = "rbxassetid://9125603019", Volume = 0.35, Looped = true },
 	["MonsterBreathLoop"] = { SoundId = "rbxassetid://9112863181", Volume = 0.7, Looped = true },
+	-- PLACEHOLDER: shares MonsterBreathLoop's asset on purpose — the rising
+	-- breath reads as the thing waking up to you — until a dedicated summon
+	-- drone is sourced. ChamberBuilder ramps its PlaybackSpeed across the hold.
+	["RelayCall"] = { SoundId = "rbxassetid://9112863181", Volume = 0.85, Looped = true },
 
 	-- Monster. PitchVariation keeps repeat hits from sounding machine-stamped.
 	["MonsterChase"] = { SoundId = "rbxassetid://9116302323", Volume = 1, PitchVariation = 0.08 },

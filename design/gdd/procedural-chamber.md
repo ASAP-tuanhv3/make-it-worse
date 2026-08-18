@@ -21,11 +21,16 @@ is a pure, seedable, unit-tested function (`ChamberPlanner`); a server builder
 "We're locked inside an unfamiliar facility and have to power the exit."
 The intended feeling is exploratory dread-lite: you never know what is behind
 a closed door, long corridors make you commit, loops make the space click into
-a mental map ("wait — this connects back to the entrance hall!"). Pressing a
-relay is a small victory broadcast to the whole team ("RELAYS 3/5"); the last
-relay flips the mood to "get out." v1 has no threat inside, so the fantasy is
-navigation and teamwork; tension escalates in later versions when the monster
-stalks these halls.
+a mental map ("wait — this connects back to the entrance hall!").
+
+Powering a relay is the chamber's whole decision, because the relay is not a
+checkbox — it is a bell. Holding it for 3.5 seconds broadcasts your exact
+position, and the monster answers out loud from wherever it is. So every
+objective asks the same question: do we do this now, here, with it *there*?
+The victory ("RELAYS 3/5") and the mistake ("YOU RANG IT FOR NOTHING") are both
+broadcast to the whole team, which is what turns the chamber into a
+conversation — someone baits, someone holds, someone watches the door. The last
+relay flips the mood to "get out."
 
 ## 3. Detailed Rules
 
@@ -51,9 +56,46 @@ stalks these halls.
   finish a door a player left jammed.
 - **5 relay buttons** are wall-mounted in 5 distinct rooms, never in the
   entrance room, chosen to maximize spread. Each has a ProximityPrompt
-  ("PRESS RELAY"). Pressing is one-time: the button turns from red to green
-  and its prompt is removed. Every press announces `RELAYS n/5` to all
-  players.
+  ("HOLD TO POWER — RELAY — IT WILL HEAR YOU"). Powering one is a
+  `Relay.HoldSeconds = 3.5` hold, not a tap. Pressing is one-time: the button
+  turns from red to green and its prompt is disabled. Every press announces
+  `RELAYS n/5` to all players.
+- **The hold calls the monster.** On the *first frame* of the hold — not on
+  completion — the monster is summoned to that relay's exact position
+  (`ChamberMonsterServer.summonTo`). The 3.5 seconds are the consequence, not
+  a delay before one: you are standing still, lit up, in a room the monster is
+  now walking toward. This is the chamber's central decision — every objective
+  costs you the one thing you have, which is not being found.
+  - The call is an **Investigate** pointed at the relay with
+    `Relay.SummonGraceSeconds = 14` of grace (`MonsterSenses.lure`), so it is
+    handled from the next think tick by exactly the same code as a lost-sight
+    search: it walks there, hunts the spot, and gives up on arrival or when the
+    window closes. No fourth alert mode exists.
+  - **A live chase outranks the call.** If the monster is already chasing
+    somebody it never hears the bell, and the relay keeps its call for later.
+  - **One call per relay** (`Relay.SummonOncePerRelay`), so a hold abandoned at
+    90% cannot be farmed into a permanent alarm. Only a call that actually
+    landed burns it. Relay Hunger draining a relay back to red re-arms it: the
+    relay is red again, so powering it costs another call.
+- **Releasing loses everything.** Let go — or get hit, flung, or killed — and
+  the hold resets to zero. It does not recall the monster: the call has already
+  gone out. The HUD names it (`YOU RANG IT FOR NOTHING`).
+- **The "calling it here" tell**, so the cost is legible to the whole team and
+  never reads as random:
+  - The relay goes hot orange (`Relay.CallLightRGB`) — button, point light, and
+    the through-wall way-finding highlight together.
+  - A pulsing column of light stands over it, and rings travel outward across
+    the floor, one leaving on every beat, fading as they go.
+  - A drone climbs in pitch for exactly the length of the hold, positional at
+    the relay, so the rest of the team hears *which room* rang.
+  - The monster answers out loud from wherever it is, so distance and walls
+    tell you how much time the hold just cost.
+  - The caller wears the amber "it is searching for you" eye
+    (`Attribute.MonsterAlert`), so the blame is personal and visible.
+  - The world-space half is client-drawn from one replicated attribute
+    (`Attribute.RelayCalling` on the relay button), the same model as
+    `Attribute.FlashlightOn`: no remotes, and the server never animates
+    replicated parts.
 - The **exit door** sits on an outer wall of the room with the greatest
   walk distance from the entrance. It is visibly distinct (oversized, bolted,
   red status light) and cannot be opened by prompt. When the 5th relay is
@@ -139,6 +181,19 @@ minutes with exploration, matching the medium-scale target.
 - **Two players press the same relay simultaneously:** the server accepts the
   first press, ignores the rest (relay already green); the count increments
   exactly once.
+- **Two players hold the same relay:** the tell is ref-counted per player, so
+  one column and one drone, not two. It stops only when the last of them lets
+  go. The call itself is spent on the first hold either way.
+- **Hold interrupted by a hit, fling, or capture:** Roblox ends the prompt hold
+  on its own, so progress resets to zero and the tell stops. The monster is
+  still inbound.
+- **Holding a relay while the monster is already chasing someone:** the tell
+  still plays (the relay is genuinely broadcasting), but no summon is issued
+  and the relay stays armed for a later hold.
+- **Holding a relay before the monster wakes:** `summonTo` returns false while
+  the hunt has not started, so nothing is called and nothing is spent. The
+  dormant-monster vote window is safe to power relays in — by design, since
+  that is the only calm the chamber offers.
 - **Player leaves mid-chamber:** nothing special; remaining players continue.
   If *all* players leave, the chamber chain aborts: the current chamber is
   destroyed and the loop resets to Waiting (no later chambers are built).
@@ -202,6 +257,15 @@ All in `GameConfig.Chamber`. Safe ranges preserve generation validity.
 | `WallHeightStuds` | 14 | 10–20 | Interior scale |
 | `HallHeightStuds` | 24 | 16–32 | Hall grandeur |
 | `RelayCount` | 5 | 3–8 (< room count) | Chamber length / teamwork |
+| `Relay.HoldSeconds` | 3.5 | 2–6 | How long you stand still and lit |
+| `Relay.SummonGraceSeconds` | 14 | 8–25 | How long it hunts the called spot (must exceed `Monster.LoseSightGraceSeconds`) |
+| `Relay.SummonOncePerRelay` | true | — | Whether a spent bell can be rung again |
+| `Relay.CallPulseHz` | 3.4 | 1–6 | Alarm beat of the tell |
+| `Relay.CallRingCount` | 3 | 1–5 | Rings in flight at once |
+| `Relay.CallRingPeriodSeconds` | 1.15 | 0.6–2 | Ring travel time |
+| `Relay.CallRingMaxRadiusStuds` | 22 | 10–40 | How far the broadcast reads |
+| `Relay.CallRingSegments` | 12 | 8–24 | Ring roundness vs mobile cost |
+| `Relay.CallDroneStartSpeed` / `EndSpeed` | 0.72 / 1.65 | — / 1.2–2.4 | Pitch climb across the hold |
 | `DoorOpenSeconds` | 6 | 3–8 | Door feel / commitment cost |
 | `DoorJamChance` | 0.2 | 0–0.5 | How often doors betray you |
 | `DoorJamProgressMin` | 0.35 | 0.2–0.5 | Earliest jam point |
@@ -226,21 +290,34 @@ Automated (TestEZ, blocking — `tests/unit/monstergame/`):
    for 20 seeds — the invariant that guarantees corridor length.
 9. Every plan contains at least one straight corridor run (walkable, outside
    every room) of `≥ 2 · RoomPaddingCells` cells, for 20 seeds.
+10. `MonsterSenses.lure` puts a patrolling or investigating monster into
+    Investigate with the full `Relay.SummonGraceSeconds`, leaves a chasing one
+    untouched, never mutates the state passed in, and decays back to Patrol
+    through the normal `step` paths.
+11. `Relay.SummonGraceSeconds > Monster.LoseSightGraceSeconds`, so a called
+    monster cannot give up before it finishes the walk.
 
 Manual (Studio playtest):
 
-10. From lobby ready-up, players teleport into the chamber entrance; doors
-    open via prompt; all 5 relays can be found and pressed; `RELAYS n/5`
+12. From lobby ready-up, players teleport into the chamber entrance; doors
+    open via prompt; all 5 relays can be found and powered; `RELAYS n/5`
     announcements appear; exit unlocks and opens on the 5th press; walking
     through the exit returns everyone to the lobby.
-11. Two consecutive runs produce visibly different chambers.
-12. Opening a door takes ~6 s from trigger to fully open, and the doorway is
+13. Holding a relay takes ~3.5 s, lights it hot orange, raises the beacon and
+    the outward rings, climbs the drone, and makes the monster audibly answer.
+    Releasing early drops progress to zero and shows `YOU RANG IT FOR NOTHING`.
+14. A player in another room can tell *which* room rang the bell from the
+    beacon and the drone alone, without looking at the HUD.
+15. After a hold, the monster visibly changes course toward that relay, and the
+    caller wears the amber search eye.
+16. Two consecutive runs produce visibly different chambers.
+17. Opening a door takes ~6 s from trigger to fully open, and the doorway is
     impassable for the whole slide.
-13. Over ~50 first opens, roughly 1 in 5 doors jams partway; a jammed door
+18. Over ~50 first opens, roughly 1 in 5 doors jams partway; a jammed door
     stays blocking, shows the "FORCE" prompt, and a second trigger always
     opens it fully. No door jams twice.
-14. A closed door fully blocks sight and movement; ceilings enclose the
+19. A closed door fully blocks sight and movement; ceilings enclose the
     chamber (no seeing over walls).
-15. Corridors read as corridors: walking one takes several seconds, the walls
+20. Corridors read as corridors: walking one takes several seconds, the walls
     are close enough to feel like a passage, and its ceiling lamps form a chain
     of pools rather than one lit patch with darkness at both ends.

@@ -20,6 +20,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerStorage = game:GetService("ServerStorage")
 
 local ChamberPlanner = require(ReplicatedStorage.Source.MonsterGame.ChamberPlanner)
+local GameConfig = require(ReplicatedStorage.Source.MonsterGame.GameConfig)
 local GameTypes = require(ReplicatedStorage.Source.MonsterGame.GameTypes)
 local Signal = require(ReplicatedStorage.Source.Signal)
 local ChamberBuilder = require(ServerStorage.Source.MonsterGame.ChamberBuilder)
@@ -116,6 +117,37 @@ function ChamberServer.prepare(seed: number, chamberIndex: number, chamberTotal:
 	end
 
 	for _, relay in handles.relays do
+		-- The hold IS the cost. Starting it lights the relay up and calls the
+		-- monster to this exact spot; the 3.5 seconds are the consequence, not
+		-- a delay before one. Letting go loses every bit of progress and does
+		-- not call the monster back off.
+		table.insert(
+			ChamberServer._connections,
+			relay.prompt.PromptButtonHoldBegan:Connect(function(player: Player)
+				local state = ChamberServer._state
+				if not state or relay.isPressed or state.cleared then
+					return
+				end
+				ChamberBuilder.beginRelayCall(relay, player)
+
+				-- One call per relay, so a hold abandoned at 90% cannot be
+				-- farmed into an endless alarm. Only a call that actually
+				-- landed burns it: if the monster was already chasing someone
+				-- it never heard this one, and the relay stays armed.
+				if GameConfig.Relay.SummonOncePerRelay and relay.hasSummoned then
+					return
+				end
+				if ChamberMonsterServer.summonTo(relay.button.Position, player) then
+					relay.hasSummoned = true
+				end
+			end)
+		)
+		table.insert(
+			ChamberServer._connections,
+			relay.prompt.PromptButtonHoldEnded:Connect(function(player: Player)
+				ChamberBuilder.endRelayCall(relay, player)
+			end)
+		)
 		table.insert(
 			ChamberServer._connections,
 			relay.prompt.Triggered:Connect(function()
@@ -144,6 +176,9 @@ function ChamberServer.prepare(seed: number, chamberIndex: number, chamberTotal:
 		if not ChamberBuilder.unpressRelay(relay) then
 			return
 		end
+		-- The relay is red again, so powering it costs another call. Capped by
+		-- RelayHunger.MaxDrainsPerChamber, so this cannot loop forever.
+		relay.hasSummoned = false
 		state.relaysPressed = math.max(0, state.relaysPressed - 1)
 		fireStateChanged()
 	end)

@@ -53,8 +53,12 @@ local GameString = {
 	ChamberDoorPromptObject = "DOOR",
 	ChamberDoorJammedPromptAction = "FORCE",
 	ChamberDoorJammedPromptObject = "JAMMED DOOR",
-	ChamberRelayPromptAction = "PRESS RELAY",
-	ChamberRelayPromptObject = "RELAY",
+	-- The relay prompt states the cost up front: holding it calls the monster.
+	ChamberRelayPromptAction = "HOLD TO POWER",
+	ChamberRelayPromptObject = "RELAY — IT WILL HEAR YOU",
+	RelayCalling = "CALLING IT HERE",
+	RelayCallHeard = "IT HEARD YOU",
+	RelayCallLost = "YOU RANG IT FOR NOTHING",
 
 	-- Lobby
 	LobbyReadyFormat = "READY %d/%d",

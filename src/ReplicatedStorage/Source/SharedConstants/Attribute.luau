@@ -16,6 +16,7 @@ export type EnumType =
 	| "CoinBundleSize"
 	| "FlashlightOn"
 	| "MonsterAlert"
+	| "RelayCalling"
 -- TODO: Add your gameplay-specific attribute names here.
 -- | "MyAttribute"
 
@@ -36,6 +37,11 @@ local Attribute = {
 	-- see them, "Investigate" while it is searching for them). Absent when the
 	-- monster is unaware of them. Every client reads it to show the eye tell.
 	MonsterAlert = "MonsterAlert" :: "MonsterAlert",
+	-- Set true on a relay's button by ChamberBuilder for as long as somebody is
+	-- holding it. Every client reads it to draw the "calling it here" beacon
+	-- and floor rings locally, so the whole room can see who rang the bell
+	-- without the server animating replicated parts.
+	RelayCalling = "RelayCalling" :: "RelayCalling",
 	-- TODO: Add your gameplay-specific attribute names here.
 	-- MyAttribute = "MyAttribute" :: "MyAttribute",
 }

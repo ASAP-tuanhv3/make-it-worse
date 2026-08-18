@@ -7,7 +7,8 @@
 	    corridor ceilings, a lamp per room/corridor slab
 	  - a sliding door with a ProximityPrompt on every doorway (slow slide,
 	    with a chance to jam partway on the first open)
-	  - wall-mounted relay buttons (red -> green)
+	  - wall-mounted relay buttons (red -> green), each a 3.5s hold that
+	    broadcasts a "calling it here" tell while somebody is holding it
 	  - one oversized exit door with a status light, its alcove carved into
 	    the wall, and a touch trigger just past it
 	  - spawn pads in the entrance room
@@ -20,6 +21,8 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 local Workspace = game:GetService("Workspace")
 
+local ArenaObjectName = require(ReplicatedStorage.Source.MonsterGame.ArenaObjectName)
+local Attribute = require(ReplicatedStorage.Source.SharedConstants.Attribute)
 local ChamberPlanner = require(ReplicatedStorage.Source.MonsterGame.ChamberPlanner)
 local GameConfig = require(ReplicatedStorage.Source.MonsterGame.GameConfig)
 local GameString = require(ReplicatedStorage.Source.MonsterGame.GameString)
@@ -37,6 +40,9 @@ local DOOR_FRAME_COLOR = Color3.fromRGB(38, 42, 52)
 local RELAY_BASE_COLOR = Color3.fromRGB(34, 38, 46)
 local RELAY_OFF_COLOR = Color3.fromRGB(214, 64, 64)
 local RELAY_ON_COLOR = Color3.fromRGB(84, 224, 128)
+local RELAY_OFF_BRIGHTNESS = 1.2
+local RELAY_ON_BRIGHTNESS = 2
+local RELAY_CALL_BRIGHTNESS = 4.5 -- the relay lights up hot while it is calling
 local EXIT_DOOR_COLOR = Color3.fromRGB(120, 36, 36)
 local EXIT_LOCKED_LIGHT_COLOR = Color3.fromRGB(255, 70, 70)
 local EXIT_UNLOCKED_LIGHT_COLOR = Color3.fromRGB(90, 255, 140)
@@ -48,6 +54,7 @@ local DOOR_THICKNESS = 1
 local DOOR_SLIDE_INSET = 0.6 -- studs of door left showing at the top when open
 local DOOR_RANDOM = Random.new() -- jam rolls; unseeded so runs never repeat
 local DOOR_PROMPT_DISTANCE = 10
+local RELAY_CALL_DRONE_FADE_SECONDS = 0.35 -- downward slide when a hold is abandoned
 local RELAY_PROMPT_DISTANCE = 8
 
 export type DoorHandle = {
@@ -68,6 +75,15 @@ export type RelayHandle = {
 	light: PointLight,
 	highlight: Highlight,
 	isPressed: boolean,
+	--- True once a hold on this relay has actually called the monster. A hold
+	--- that was let go early still burns it, so the same bell cannot be rung
+	--- twice (GameConfig.Relay.SummonOncePerRelay). ChamberServer sets it.
+	hasSummoned: boolean,
+	--- Everybody currently holding the prompt. The call tell runs while this is
+	--- non-empty, so two players on one relay do not stack two of everything.
+	holdingPlayers: { [Player]: true },
+	--- The drone under the live call, nil when nobody is holding.
+	callDrone: Sound?,
 }
 
 export type ChamberHandles = {
@@ -96,6 +112,10 @@ type PartProps = {
 	transparency: number?,
 	canCollide: boolean?,
 }
+
+local function toColor3(rgb: { number }): Color3
+	return Color3.fromRGB(rgb[1], rgb[2], rgb[3])
+end
 
 local function createPart(props: PartProps, parent: Instance): Part
 	local part = Instance.new("Part")
@@ -325,7 +345,7 @@ local function buildRelay(
 	}, relayModel)
 
 	local button = createPart({
-		name = "ChamberRelayButton",
+		name = ArenaObjectName.ChamberRelayButton,
 		size = Vector3.new(1.6, 1.6, 1.6),
 		cframe = CFrame.new(mountCenter - wallDir * 1.2),
 		color = RELAY_OFF_COLOR,
@@ -344,7 +364,9 @@ local function buildRelay(
 	prompt.ObjectText = GameString.ChamberRelayPromptObject
 	prompt.MaxActivationDistance = RELAY_PROMPT_DISTANCE
 	prompt.RequiresLineOfSight = false
-	prompt.HoldDuration = 0.35
+	-- A relay is a commitment, not a tap: long enough to be interrupted, and
+	-- the whole time it is broadcasting (ChamberBuilder.beginRelayCall).
+	prompt.HoldDuration = GameConfig.Relay.HoldSeconds
 	prompt.Parent = button
 
 	-- Way-finding marker: unpressed relays glow through walls; removed on press.
@@ -364,6 +386,9 @@ local function buildRelay(
 		light = light,
 		highlight = highlight,
 		isPressed = false,
+		hasSummoned = false,
+		holdingPlayers = {},
+		callDrone = nil,
 	}
 end
 
@@ -733,12 +758,101 @@ function ChamberBuilder.slamDoor(door: DoorHandle): boolean
 	return true
 end
 
+-- Tears down the live call tell: the attribute the clients draw from, the
+-- relay's hot colour, and the drone. Idempotent, so every path that can end a
+-- hold (release, completion, Relay Hunger, chamber teardown) may call it.
+local function clearRelayCall(relay: RelayHandle)
+	table.clear(relay.holdingPlayers)
+	relay.button:SetAttribute(Attribute.RelayCalling, nil)
+
+	local drone = relay.callDrone
+	relay.callDrone = nil
+	if drone then
+		-- Slide the drone down as it dies rather than cutting it: a call that
+		-- was let go should sound like it failed, not like it was muted.
+		TweenService:Create(drone, TweenInfo.new(RELAY_CALL_DRONE_FADE_SECONDS), {
+			PlaybackSpeed = GameConfig.Relay.CallDroneStartSpeed / 2,
+			Volume = 0,
+		}):Play()
+		task.delay(RELAY_CALL_DRONE_FADE_SECONDS, function()
+			SoundManager:StopLoop(drone)
+		end)
+	end
+
+	if not relay.isPressed then
+		relay.button.Color = RELAY_OFF_COLOR
+		relay.light.Color = RELAY_OFF_COLOR
+		relay.light.Brightness = RELAY_OFF_BRIGHTNESS
+		relay.highlight.FillColor = RELAY_OFF_COLOR
+		relay.highlight.OutlineColor = RELAY_OFF_COLOR
+	end
+end
+
+--[[
+	Somebody started holding this relay. The hold IS the broadcast: the relay
+	goes hot, an attribute the clients watch flips on (RelayCallClient draws the
+	beacon and the floor rings from it), and a drone starts climbing in pitch
+	for exactly as long as the hold takes.
+
+	Ref-counted by player, so two people on one relay share one tell. Whether
+	the monster is actually called — and whether this relay has any call left in
+	it — is ChamberServer's decision, not this function's.
+]]
+function ChamberBuilder.beginRelayCall(relay: RelayHandle, player: Player)
+	if relay.isPressed then
+		return
+	end
+
+	local wasQuiet = next(relay.holdingPlayers) == nil
+	relay.holdingPlayers[player] = true
+	if not wasQuiet then
+		return -- somebody else already has it lit
+	end
+
+	local call = toColor3(GameConfig.Relay.CallLightRGB)
+	relay.button.Color = call
+	relay.light.Color = call
+	relay.light.Brightness = RELAY_CALL_BRIGHTNESS
+	relay.highlight.FillColor = call
+	relay.highlight.OutlineColor = call
+	relay.button:SetAttribute(Attribute.RelayCalling, true)
+
+	local drone = SoundManager:PlayLocalLoop(SoundName.RelayCall, relay.button)
+	drone.PlaybackSpeed = GameConfig.Relay.CallDroneStartSpeed
+	relay.callDrone = drone
+	-- Climbs across the hold, so the pitch itself tells you how close you are
+	-- to being done — and how long you have already been shouting.
+	TweenService:Create(drone, TweenInfo.new(GameConfig.Relay.HoldSeconds, Enum.EasingStyle.Linear), {
+		PlaybackSpeed = GameConfig.Relay.CallDroneEndSpeed,
+	}):Play()
+end
+
+--- One player let go of (or finished) the hold. The tell only stops once
+--- nobody is holding any more.
+function ChamberBuilder.endRelayCall(relay: RelayHandle, player: Player)
+	if relay.holdingPlayers[player] == nil then
+		return
+	end
+	relay.holdingPlayers[player] = nil
+	if next(relay.holdingPlayers) == nil then
+		clearRelayCall(relay)
+	end
+end
+
+--- Force the tell off regardless of who is holding: the relay was pressed,
+--- drained, or the chamber is going away.
+function ChamberBuilder.stopRelayCall(relay: RelayHandle)
+	clearRelayCall(relay)
+end
+
 --- Turn a relay green. Rules (counting) live in ChamberServer.
 function ChamberBuilder.markRelayPressed(relay: RelayHandle)
 	if relay.isPressed then
 		return
 	end
 	relay.isPressed = true
+	-- The hold that got here is over; kill the broadcast before the green.
+	clearRelayCall(relay)
 	SoundManager:PlayLocalSound(SoundName.RelayPress, relay.button)
 	-- Disabled rather than destroyed: Relay Hunger can drain this relay back to
 	-- red, and both the prompt and ChamberServer's connection to it have to
@@ -747,7 +861,7 @@ function ChamberBuilder.markRelayPressed(relay: RelayHandle)
 	relay.highlight.Enabled = false -- only unpressed relays keep the way-finding glow
 	relay.button.Color = RELAY_ON_COLOR
 	relay.light.Color = RELAY_ON_COLOR
-	relay.light.Brightness = 2
+	relay.light.Brightness = RELAY_ON_BRIGHTNESS
 end
 
 --[[
@@ -765,9 +879,11 @@ function ChamberBuilder.unpressRelay(relay: RelayHandle): boolean
 	SoundManager:PlayLocalSound(SoundName.RelayPress, relay.button)
 	relay.prompt.Enabled = true
 	relay.highlight.Enabled = true
+	relay.highlight.FillColor = RELAY_OFF_COLOR
+	relay.highlight.OutlineColor = RELAY_OFF_COLOR
 	relay.button.Color = RELAY_OFF_COLOR
 	relay.light.Color = RELAY_OFF_COLOR
-	relay.light.Brightness = 1.2
+	relay.light.Brightness = RELAY_OFF_BRIGHTNESS
 	return true
 end
 
@@ -786,7 +902,7 @@ function ChamberBuilder.setRelayDraining(relay: RelayHandle, isDraining: boolean
 		else RELAY_ON_COLOR
 	relay.button.Color = color
 	relay.light.Color = color
-	relay.light.Brightness = if isDraining then 3 else 2
+	relay.light.Brightness = if isDraining then 3 else RELAY_ON_BRIGHTNESS
 end
 
 --- Flip the status light green, mark the exit through walls, and slide the
