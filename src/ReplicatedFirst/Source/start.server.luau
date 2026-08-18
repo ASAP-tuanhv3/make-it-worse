@@ -27,11 +27,10 @@ local function preGameLoadTasksAsync()
 end
 
 local function startClientGameplay()
-	-- TODO: Initialize your client-side gameplay systems here.
-	-- These run after the player's data is loaded and their character has spawned.
-	-- Example:
-	--   local MyGameplayClient = require(ReplicatedStorage.Source.MyGameplay.MyGameplayClient)
-	--   MyGameplayClient.start(characterLoadedWrapper)
+	-- BUILD A MONSTER... THEN RUN! — sets up the vote/HUD/result UI layers,
+	-- attack telegraph rendering, cameras, and spectating.
+	local MonsterGameClient = require(ReplicatedStorage.Source.MonsterGame.Client.MonsterGameClient)
+	MonsterGameClient.start()
 end
 
 local function startPostLoadingSystem()

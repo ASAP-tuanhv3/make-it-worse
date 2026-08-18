@@ -1,0 +1,439 @@
+--!strict
+
+--[[
+	HeadsUpDisplay layer for survival rounds. Shows only what the brief asks:
+	  - survival timer
+	  - three Integrity icons
+	  - installed Mutation icons
+	  - active / captured player counts
+	  - short cause-of-hit text ("HIT BY LASER EYE")
+	  - off-screen monster indicator arrow
+	  - "ONE SURVIVOR LEFT" callout
+	  - the Captured overlay with spectate controls
+
+	The layer is passive: MonsterGameClient feeds it snapshots and hit events.
+--]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+
+local Signal = require(ReplicatedStorage.Source.Signal)
+local UILayerId = require(ReplicatedStorage.Source.SharedConstants.UILayerId)
+local UILayerType = require(ReplicatedStorage.Source.SharedConstants.UILayerType)
+local UIHandler = require(ReplicatedStorage.Source.UI.UIHandler)
+local UIBuilder = require(ReplicatedStorage.Source.MonsterGame.Client.UIBuilder)
+local GameConfig = require(ReplicatedStorage.Source.MonsterGame.GameConfig)
+local MutationInfo = require(ReplicatedStorage.Source.MonsterGame.MutationInfo)
+local GameString = require(ReplicatedStorage.Source.MonsterGame.GameString)
+local GameTypes = require(ReplicatedStorage.Source.MonsterGame.GameTypes)
+local ArenaObjectName = require(ReplicatedStorage.Source.MonsterGame.ArenaObjectName)
+
+local LAYER_ID: UILayerId.EnumType = UILayerId.SurvivalHud
+
+local PANEL_COLOR = Color3.fromRGB(20, 22, 34)
+local INTEGRITY_FULL_COLOR = Color3.fromRGB(126, 240, 180)
+local INTEGRITY_EMPTY_COLOR = Color3.fromRGB(60, 66, 96)
+local HIT_TEXT_COLOR = Color3.fromRGB(255, 110, 90)
+local TIMER_COLOR = Color3.fromRGB(255, 255, 255)
+local WARNING_COLOR = Color3.fromRGB(255, 235, 130)
+local HIT_TEXT_SECONDS = 2
+
+local localPlayer = Players.LocalPlayer :: Player
+
+local UISurvivalHud = {}
+UISurvivalHud.nextSurvivorRequested = Signal.new() :: Signal.ClassType
+UISurvivalHud._screenGui = nil :: ScreenGui?
+UISurvivalHud._timerLabel = nil :: TextLabel?
+UISurvivalHud._integrityIcons = {} :: { Frame }
+UISurvivalHud._mutationIconsRow = nil :: Frame?
+UISurvivalHud._countsLabel = nil :: TextLabel?
+UISurvivalHud._hitLabel = nil :: TextLabel?
+UISurvivalHud._oneSurvivorLabel = nil :: TextLabel?
+UISurvivalHud._capturedPanel = nil :: Frame?
+UISurvivalHud._capturedTitleLabel = nil :: TextLabel?
+UISurvivalHud._spectatingLabel = nil :: TextLabel?
+UISurvivalHud._offscreenArrow = nil :: TextLabel?
+UISurvivalHud._renderConnection = nil :: RBXScriptConnection?
+UISurvivalHud._timerEndsAtServerTime = 0
+UISurvivalHud._hitToken = 0
+
+function UISurvivalHud.setup(parent: Instance)
+	local screenGui = UIBuilder.createScreenGui("SurvivalHudGui", parent, 20)
+	UISurvivalHud._screenGui = screenGui
+
+	-- Survival timer (top center)
+	local timerPanel = UIBuilder.createFrame({
+		name = "TimerPanel",
+		parent = screenGui,
+		size = UDim2.fromScale(0.16, 0.08),
+		position = UDim2.fromScale(0.5, 0.03),
+		anchorPoint = Vector2.new(0.5, 0),
+		backgroundColor = PANEL_COLOR,
+		backgroundTransparency = 0.3,
+		cornerRadius = 12,
+	})
+	UISurvivalHud._timerLabel = UIBuilder.createLabel({
+		name = "TimerText",
+		parent = timerPanel,
+		text = "0",
+		size = UDim2.fromScale(0.9, 0.85),
+		position = UDim2.fromScale(0.5, 0.5),
+		anchorPoint = Vector2.new(0.5, 0.5),
+		textColor = TIMER_COLOR,
+		font = Enum.Font.GothamBlack,
+	})
+
+	-- Integrity icons (top left)
+	local integrityPanel = UIBuilder.createFrame({
+		name = "IntegrityPanel",
+		parent = screenGui,
+		size = UDim2.fromScale(0.18, 0.06),
+		position = UDim2.fromScale(0.03, 0.03),
+		backgroundColor = PANEL_COLOR,
+		backgroundTransparency = 0.3,
+		cornerRadius = 12,
+	})
+	local integrityLayout = Instance.new("UIListLayout")
+	integrityLayout.FillDirection = Enum.FillDirection.Horizontal
+	integrityLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	integrityLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+	integrityLayout.Padding = UDim.new(0, 8)
+	integrityLayout.Parent = integrityPanel
+
+	UISurvivalHud._integrityIcons = {}
+	for index = 1, GameConfig.Player.MaxIntegrity do
+		local icon = Instance.new("Frame")
+		icon.Name = "Integrity" .. tostring(index)
+		icon.Size = UDim2.fromScale(0.8, 0.8)
+		icon.SizeConstraint = Enum.SizeConstraint.RelativeYY
+		icon.BackgroundColor3 = INTEGRITY_FULL_COLOR
+		icon.BorderSizePixel = 0
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(0.5, 0)
+		corner.Parent = icon
+		icon.Parent = integrityPanel
+		table.insert(UISurvivalHud._integrityIcons, icon)
+	end
+
+	-- Installed mutations + counts (top right)
+	local statusPanel = UIBuilder.createFrame({
+		name = "StatusPanel",
+		parent = screenGui,
+		size = UDim2.fromScale(0.24, 0.12),
+		position = UDim2.fromScale(0.97, 0.03),
+		anchorPoint = Vector2.new(1, 0),
+		backgroundColor = PANEL_COLOR,
+		backgroundTransparency = 0.3,
+		cornerRadius = 12,
+	})
+	UISurvivalHud._mutationIconsRow = UIBuilder.createFrame({
+		name = "MutationIcons",
+		parent = statusPanel,
+		size = UDim2.fromScale(0.95, 0.52),
+		position = UDim2.fromScale(0.5, 0.05),
+		anchorPoint = Vector2.new(0.5, 0),
+		backgroundTransparency = 1,
+	})
+	local mutationLayout = Instance.new("UIListLayout")
+	mutationLayout.FillDirection = Enum.FillDirection.Horizontal
+	mutationLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	mutationLayout.Padding = UDim.new(0, 6)
+	mutationLayout.Parent = UISurvivalHud._mutationIconsRow
+
+	UISurvivalHud._countsLabel = UIBuilder.createLabel({
+		name = "Counts",
+		parent = statusPanel,
+		text = "",
+		size = UDim2.fromScale(0.95, 0.32),
+		position = UDim2.fromScale(0.5, 0.62),
+		anchorPoint = Vector2.new(0.5, 0),
+		textColor = Color3.fromRGB(200, 210, 230),
+		font = Enum.Font.GothamBold,
+	})
+
+	-- Cause-of-hit text (upper center, below timer)
+	UISurvivalHud._hitLabel = UIBuilder.createLabel({
+		name = "HitText",
+		parent = screenGui,
+		text = "",
+		size = UDim2.fromScale(0.6, 0.05),
+		position = UDim2.fromScale(0.5, 0.13),
+		anchorPoint = Vector2.new(0.5, 0),
+		textColor = HIT_TEXT_COLOR,
+		font = Enum.Font.GothamBlack,
+		strokeColor = Color3.fromRGB(10, 10, 16),
+	})
+
+	-- ONE SURVIVOR LEFT callout
+	UISurvivalHud._oneSurvivorLabel = UIBuilder.createLabel({
+		name = "OneSurvivor",
+		parent = screenGui,
+		text = GameString.OneSurvivorLeft,
+		size = UDim2.fromScale(0.5, 0.045),
+		position = UDim2.fromScale(0.5, 0.19),
+		anchorPoint = Vector2.new(0.5, 0),
+		textColor = WARNING_COLOR,
+		font = Enum.Font.GothamBlack,
+		strokeColor = Color3.fromRGB(10, 10, 16),
+	})
+	;(UISurvivalHud._oneSurvivorLabel :: TextLabel).Visible = false
+
+	-- Off-screen monster indicator
+	UISurvivalHud._offscreenArrow = UIBuilder.createLabel({
+		name = "MonsterArrow",
+		parent = screenGui,
+		text = "▲",
+		size = UDim2.fromOffset(46, 46),
+		position = UDim2.fromScale(0.5, 0.5),
+		anchorPoint = Vector2.new(0.5, 0.5),
+		textColor = Color3.fromRGB(255, 110, 90),
+		font = Enum.Font.GothamBlack,
+		strokeColor = Color3.fromRGB(10, 10, 16),
+	})
+	;(UISurvivalHud._offscreenArrow :: TextLabel).Visible = false
+
+	-- Captured overlay (bottom): cause, return hint, spectate controls
+	local capturedPanel = UIBuilder.createFrame({
+		name = "CapturedPanel",
+		parent = screenGui,
+		size = UDim2.fromScale(0.86, 0.2),
+		position = UDim2.fromScale(0.5, 0.97),
+		anchorPoint = Vector2.new(0.5, 1),
+		backgroundColor = PANEL_COLOR,
+		backgroundTransparency = 0.2,
+		cornerRadius = 16,
+	})
+	capturedPanel.Visible = false
+	UISurvivalHud._capturedPanel = capturedPanel
+
+	UISurvivalHud._capturedTitleLabel = UIBuilder.createLabel({
+		name = "CapturedTitle",
+		parent = capturedPanel,
+		text = "",
+		size = UDim2.fromScale(0.94, 0.3),
+		position = UDim2.fromScale(0.5, 0.06),
+		anchorPoint = Vector2.new(0.5, 0),
+		textColor = HIT_TEXT_COLOR,
+		font = Enum.Font.GothamBlack,
+	})
+	UIBuilder.createLabel({
+		name = "ReturnHint",
+		parent = capturedPanel,
+		text = GameString.SurviveTheRoundToReturn,
+		size = UDim2.fromScale(0.94, 0.2),
+		position = UDim2.fromScale(0.5, 0.38),
+		anchorPoint = Vector2.new(0.5, 0),
+		textColor = Color3.fromRGB(200, 210, 230),
+		font = Enum.Font.GothamBold,
+	})
+	UISurvivalHud._spectatingLabel = UIBuilder.createLabel({
+		name = "Spectating",
+		parent = capturedPanel,
+		text = "",
+		size = UDim2.fromScale(0.4, 0.28),
+		position = UDim2.fromScale(0.06, 0.64),
+		textColor = Color3.fromRGB(180, 190, 215),
+		font = Enum.Font.Gotham,
+	})
+	UIBuilder.createButton({
+		name = "NextSurvivorButton",
+		parent = capturedPanel,
+		text = GameString.NextSurvivor,
+		size = UDim2.fromScale(0.42, 0.3),
+		position = UDim2.fromScale(0.94, 0.62),
+		anchorPoint = Vector2.new(1, 0),
+		backgroundColor = Color3.fromRGB(90, 150, 255),
+		cornerRadius = 12,
+	}, function()
+		UISurvivalHud.nextSurvivorRequested:Fire()
+	end)
+
+	local visibilityChanged = UIHandler.registerLayer(LAYER_ID, UILayerType.HeadsUpDisplay, UISurvivalHud)
+	visibilityChanged:Connect(function(isVisible: any)
+		local gui = UISurvivalHud._screenGui
+		if gui then
+			gui.Enabled = isVisible :: boolean
+		end
+		if isVisible then
+			UISurvivalHud._startRenderLoop()
+		else
+			UISurvivalHud._stopRenderLoop()
+		end
+	end)
+end
+
+function UISurvivalHud._startRenderLoop()
+	if UISurvivalHud._renderConnection then
+		return
+	end
+	UISurvivalHud._renderConnection = RunService.RenderStepped:Connect(function()
+		-- Timer countdown
+		local timerLabel = UISurvivalHud._timerLabel
+		if timerLabel then
+			local remaining = math.max(0, UISurvivalHud._timerEndsAtServerTime - Workspace:GetServerTimeNow())
+			timerLabel.Text = tostring(math.ceil(remaining))
+		end
+
+		UISurvivalHud._updateOffscreenArrow()
+	end)
+end
+
+function UISurvivalHud._stopRenderLoop()
+	local connection = UISurvivalHud._renderConnection
+	if connection then
+		connection:Disconnect()
+		UISurvivalHud._renderConnection = nil
+	end
+end
+
+function UISurvivalHud._updateOffscreenArrow()
+	local arrow = UISurvivalHud._offscreenArrow
+	if not arrow then
+		return
+	end
+
+	local camera = Workspace.CurrentCamera
+	local monsterModel = Workspace:FindFirstChild(ArenaObjectName.MonsterModel)
+	local monsterRoot = monsterModel and monsterModel:FindFirstChild(ArenaObjectName.MonsterRoot)
+	if not camera or not monsterRoot or not monsterRoot:IsA("BasePart") then
+		arrow.Visible = false
+		return
+	end
+
+	local targetPosition = monsterRoot.Position + Vector3.new(0, 8, 0)
+	local screenPoint, isOnScreen = camera:WorldToViewportPoint(targetPosition)
+	if isOnScreen then
+		arrow.Visible = false
+		return
+	end
+
+	local viewportSize = camera.ViewportSize
+	local screenCenter = Vector2.new(viewportSize.X / 2, viewportSize.Y / 2)
+	local towardMonster = Vector2.new(screenPoint.X - screenCenter.X, screenPoint.Y - screenCenter.Y)
+	if screenPoint.Z < 0 then
+		towardMonster = -towardMonster -- behind the camera: flip
+	end
+	if towardMonster.Magnitude < 1 then
+		arrow.Visible = false
+		return
+	end
+	towardMonster = towardMonster.Unit
+
+	local margin = 70
+	local halfWidth = viewportSize.X / 2 - margin
+	local halfHeight = viewportSize.Y / 2 - margin
+	local scale = math.min(
+		halfWidth / math.max(0.001, math.abs(towardMonster.X)),
+		halfHeight / math.max(0.001, math.abs(towardMonster.Y))
+	)
+	local edgePosition = screenCenter + towardMonster * scale
+
+	arrow.Visible = true
+	arrow.Position = UDim2.fromOffset(math.floor(edgePosition.X), math.floor(edgePosition.Y))
+	arrow.Rotation = math.deg(math.atan2(towardMonster.Y, towardMonster.X)) + 90
+end
+
+-- Called on every snapshot while the Survival phase is active
+function UISurvivalHud.updateSnapshot(snapshot: GameTypes.GameSnapshotType)
+	UISurvivalHud._timerEndsAtServerTime = snapshot.phaseEndsAtServerTime
+
+	-- My integrity
+	local myIntegrity = GameConfig.Player.MaxIntegrity
+	local activeCount = 0
+	local capturedCount = 0
+	for _, playerState in snapshot.playerStates do
+		if playerState.userId == localPlayer.UserId then
+			myIntegrity = playerState.integrity
+		end
+		if playerState.isCaptured then
+			capturedCount += 1
+		else
+			activeCount += 1
+		end
+	end
+	for index, icon in UISurvivalHud._integrityIcons do
+		icon.BackgroundColor3 = if index <= myIntegrity then INTEGRITY_FULL_COLOR else INTEGRITY_EMPTY_COLOR
+	end
+
+	local countsLabel = UISurvivalHud._countsLabel
+	if countsLabel then
+		countsLabel.Text = string.format(GameString.ActiveCapturedFormat, activeCount, capturedCount)
+	end
+
+	local oneSurvivorLabel = UISurvivalHud._oneSurvivorLabel
+	if oneSurvivorLabel then
+		oneSurvivorLabel.Visible = activeCount == 1 and capturedCount > 0
+	end
+
+	-- Installed mutation icon chips
+	local iconsRow = UISurvivalHud._mutationIconsRow
+	if iconsRow then
+		for _, child in iconsRow:GetChildren() do
+			if child:IsA("TextLabel") then
+				child:Destroy()
+			end
+		end
+		for _, installed in snapshot.installedMutations do
+			local info = MutationInfo[installed.mutationId]
+			local chip = UIBuilder.createLabel({
+				name = "Chip" .. installed.mutationId,
+				parent = iconsRow,
+				text = info.icon,
+				size = UDim2.fromScale(0.9, 0.9),
+				position = UDim2.fromScale(0, 0),
+				backgroundColor = info.color,
+				backgroundTransparency = 0.6,
+				cornerRadius = 8,
+			})
+			chip.SizeConstraint = Enum.SizeConstraint.RelativeYY
+		end
+	end
+end
+
+-- Short cause-of-hit feedback ("HIT BY LASER EYE")
+function UISurvivalHud.showHitFeedback(text: string)
+	local hitLabel = UISurvivalHud._hitLabel
+	if not hitLabel then
+		return
+	end
+
+	UISurvivalHud._hitToken += 1
+	local token = UISurvivalHud._hitToken
+	hitLabel.Text = text
+	task.delay(HIT_TEXT_SECONDS, function()
+		if UISurvivalHud._hitToken == token then
+			hitLabel.Text = ""
+		end
+	end)
+end
+
+-- Captured overlay control
+function UISurvivalHud.setCapturedInfo(capturedByText: string?)
+	local panel = UISurvivalHud._capturedPanel
+	local titleLabel = UISurvivalHud._capturedTitleLabel
+	if not panel or not titleLabel then
+		return
+	end
+
+	if capturedByText then
+		titleLabel.Text = capturedByText
+		panel.Visible = true
+	else
+		panel.Visible = false
+	end
+end
+
+function UISurvivalHud.setSpectatingName(displayName: string?)
+	local label = UISurvivalHud._spectatingLabel
+	if label then
+		label.Text = if displayName then string.format(GameString.SpectatingFormat, displayName) else ""
+	end
+end
+
+function UISurvivalHud.getLayerId(): UILayerId.EnumType
+	return LAYER_ID
+end
+
+return UISurvivalHud

@@ -31,10 +31,10 @@ print("To test, ensure this place is published and Enable Studio Access to API S
 Network.startServer()
 PlayerDataServer.start(DefaultPlayerData, "PlayerData_v2", { ReceiptProcessor.receiptHistoryValueName })
 
--- TODO: Initialize your global server-side gameplay systems here.
--- Example:
---   local MyGameplayServer = require(ServerStorage.Source.MyGameplay.MyGameplayServer)
---   MyGameplayServer.start()
+-- BUILD A MONSTER... THEN RUN! — builds the Test Lab arena and the Core
+-- Monster, then runs the vote -> assembly -> survival -> result game loop.
+local GameLoopServer = require(ServerStorage.Source.MonsterGame.GameLoopServer)
+GameLoopServer.start()
 
 local function onPlayerAdded(player: Player)
 	if not PlayerDataServer.hasLoaded(player) then

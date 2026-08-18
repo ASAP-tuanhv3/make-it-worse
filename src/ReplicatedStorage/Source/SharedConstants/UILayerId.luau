@@ -9,15 +9,19 @@ export type EnumType =
 	"DataErrorNotice"
 	| "ExampleHud"
 	| "ResetDataButton"
--- TODO: Add your gameplay UI layer IDs here.
--- | "MyGameplayPanel"
+	| "MutationVote"
+	| "SurvivalHud"
+	| "RunResult"
+	| "Announcement"
 
 local UILayerId = {
 	DataErrorNotice = "DataErrorNotice" :: "DataErrorNotice",
 	ExampleHud = "ExampleHud" :: "ExampleHud",
 	ResetDataButton = "ResetDataButton" :: "ResetDataButton",
-	-- TODO: Add your gameplay UI layer IDs here.
-	-- MyGameplayPanel = "MyGameplayPanel" :: "MyGameplayPanel",
+	MutationVote = "MutationVote" :: "MutationVote",
+	SurvivalHud = "SurvivalHud" :: "SurvivalHud",
+	RunResult = "RunResult" :: "RunResult",
+	Announcement = "Announcement" :: "Announcement",
 }
 
 return UILayerId

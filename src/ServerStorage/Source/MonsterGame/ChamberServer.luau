@@ -1,0 +1,141 @@
+--!strict
+
+--[[
+	Runtime rules for one procedural chamber run (ADR-003):
+	  - generates the plan and builds the world (prepareAsync)
+	  - opens interior doors on ProximityPrompt
+	  - counts one-time relay presses; the exit unlocks on the last one
+	  - completes when a player's character touches the exit trigger while
+	    the exit is unlocked
+	  - fires stateChanged on every meaningful change so GameLoopServer can
+	    rebroadcast the snapshot (relay count / exit / cleared announcements
+	    ride the snapshot — no new remotes)
+
+	GameLoopServer drives the lifecycle: prepare -> teleport -> playAsync ->
+	cleanup.
+--]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerStorage = game:GetService("ServerStorage")
+
+local ChamberPlanner = require(ReplicatedStorage.Source.MonsterGame.ChamberPlanner)
+local GameTypes = require(ReplicatedStorage.Source.MonsterGame.GameTypes)
+local Signal = require(ReplicatedStorage.Source.Signal)
+local ChamberBuilder = require(ServerStorage.Source.MonsterGame.ChamberBuilder)
+
+local CLEARED_BEAT_SECONDS = 3 -- hold the "CHAMBER CLEARED" moment before returning to the lobby
+local POLL_SECONDS = 0.25
+
+local ChamberServer = {}
+ChamberServer.stateChanged = Signal.new() :: Signal.ClassType
+ChamberServer._state = nil :: GameTypes.ChamberStateType?
+ChamberServer._handles = nil :: ChamberBuilder.ChamberHandles?
+ChamberServer._connections = {} :: { RBXScriptConnection }
+
+local function fireStateChanged()
+	ChamberServer.stateChanged:Fire()
+end
+
+--- Snapshot-safe copy of the current chamber state (nil outside a chamber run).
+function ChamberServer.buildChamberState(): GameTypes.ChamberStateType?
+	local state = ChamberServer._state
+	if not state then
+		return nil
+	end
+	return {
+		relaysPressed = state.relaysPressed,
+		relayTotal = state.relayTotal,
+		exitUnlocked = state.exitUnlocked,
+		cleared = state.cleared,
+	}
+end
+
+--- Generate a plan for the seed and build the chamber world. Call before
+--- teleporting players in; playAsync() runs the actual round.
+function ChamberServer.prepare(seed: number)
+	assert(not ChamberServer._state, "ChamberServer.prepare() called while a chamber is active")
+
+	local plan = ChamberPlanner.generate(seed)
+	local handles = ChamberBuilder.build(plan)
+	ChamberServer._handles = handles
+	ChamberServer._state = {
+		relaysPressed = 0,
+		relayTotal = #handles.relays,
+		exitUnlocked = false,
+		cleared = false,
+	}
+
+	for _, door in handles.doors do
+		table.insert(
+			ChamberServer._connections,
+			door.prompt.Triggered:Connect(function()
+				ChamberBuilder.openDoor(door)
+			end)
+		)
+	end
+
+	for _, relay in handles.relays do
+		table.insert(
+			ChamberServer._connections,
+			relay.prompt.Triggered:Connect(function()
+				local state = ChamberServer._state
+				if not state or relay.isPressed or state.cleared then
+					return
+				end
+				ChamberBuilder.markRelayPressed(relay)
+				state.relaysPressed += 1
+				if state.relaysPressed >= state.relayTotal and not state.exitUnlocked then
+					state.exitUnlocked = true
+					ChamberBuilder.openExitDoor()
+				end
+				fireStateChanged()
+			end)
+		)
+	end
+
+	table.insert(
+		ChamberServer._connections,
+		handles.exitTrigger.Touched:Connect(function(hit: BasePart)
+			local state = ChamberServer._state
+			if not state or not state.exitUnlocked or state.cleared then
+				return
+			end
+			local character = hit.Parent
+			if character and Players:GetPlayerFromCharacter(character) then
+				state.cleared = true
+				fireStateChanged()
+			end
+		end)
+	)
+end
+
+--- Runs the chamber round: yields until a player escapes through the exit
+--- (true) or the server empties (false). Holds a short cleared beat so the
+--- "CHAMBER CLEARED" announcement lands before the lobby return.
+function ChamberServer.playAsync(): boolean
+	local state = assert(ChamberServer._state, "ChamberServer.playAsync() without prepare()")
+
+	while not state.cleared and #Players:GetPlayers() > 0 do
+		task.wait(POLL_SECONDS)
+	end
+
+	if state.cleared then
+		task.wait(CLEARED_BEAT_SECONDS)
+		return true
+	end
+	return false
+end
+
+--- Tear down the chamber world and all runtime state.
+function ChamberServer.cleanup()
+	for _, connection in ChamberServer._connections do
+		connection:Disconnect()
+	end
+	table.clear(ChamberServer._connections)
+	ChamberServer._handles = nil
+	ChamberServer._state = nil
+	ChamberBuilder.destroy()
+end
+
+return ChamberServer

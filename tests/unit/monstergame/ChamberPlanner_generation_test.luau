@@ -1,0 +1,235 @@
+--!strict
+-- Unit tests for the pure procedural chamber planner (design/gdd/procedural-chamber.md,
+-- ADR-003). The planner must be deterministic per seed, different across seeds,
+-- fully connected, and must place relays/exit per the GDD's placement rules.
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local ChamberPlanner = require(ReplicatedStorage:WaitForChild("Source").MonsterGame.ChamberPlanner)
+local GameConfig = require(ReplicatedStorage:WaitForChild("Source").MonsterGame.GameConfig)
+
+local SEED_SWEEP = 20 -- how many consecutive seeds the structural invariants are checked over
+local SWEEP_BASE_SEED = 1000
+
+local function deepEqual(a: any, b: any): boolean
+	if typeof(a) ~= typeof(b) then
+		return false
+	end
+	if typeof(a) ~= "table" then
+		return a == b
+	end
+	for key, value in a do
+		if not deepEqual(value, b[key]) then
+			return false
+		end
+	end
+	for key in b do
+		if a[key] == nil then
+			return false
+		end
+	end
+	return true
+end
+
+-- Independent BFS over the plan's walkable grid (4-neighbor), returning the
+-- distance grid seeded from the first spawn cell. -1 = unreachable.
+local function bfsFromSpawn(plan: ChamberPlanner.ChamberPlan): { { number } }
+	local distance: { { number } } = {}
+	for y = 1, plan.gridCells do
+		distance[y] = {}
+		for x = 1, plan.gridCells do
+			distance[y][x] = -1
+		end
+	end
+
+	local start = plan.spawnCells[1]
+	distance[start.y][start.x] = 0
+	local queue = { start }
+	local head = 1
+	while head <= #queue do
+		local cell = queue[head]
+		head += 1
+		local d = distance[cell.y][cell.x]
+		for _, offset in { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } } do
+			local nx, ny = cell.x + offset[1], cell.y + offset[2]
+			if nx >= 1 and nx <= plan.gridCells and ny >= 1 and ny <= plan.gridCells then
+				if plan.walkable[ny][nx] and distance[ny][nx] == -1 then
+					distance[ny][nx] = d + 1
+					table.insert(queue, { x = nx, y = ny })
+				end
+			end
+		end
+	end
+
+	return distance
+end
+
+local function roomCenter(room: ChamberPlanner.Room): (number, number)
+	local cx = room.rect.x + math.floor(room.rect.w / 2)
+	local cy = room.rect.y + math.floor(room.rect.h / 2)
+	return cx, cy
+end
+
+local function rectsOverlap(a: ChamberPlanner.CellRect, b: ChamberPlanner.CellRect): boolean
+	return a.x < b.x + b.w and b.x < a.x + a.w and a.y < b.y + b.h and b.y < a.y + a.h
+end
+
+return function()
+	describe("ChamberPlanner.generate determinism", function()
+		it("test_chamberplanner_same_seed_produces_identical_plan", function()
+			-- Arrange / Act
+			local first = ChamberPlanner.generate(42)
+			local second = ChamberPlanner.generate(42)
+
+			-- Assert
+			expect(deepEqual(first, second)).to.equal(true)
+		end)
+
+		it("test_chamberplanner_different_seeds_produce_different_rooms", function()
+			-- Arrange / Act
+			local planA = ChamberPlanner.generate(1)
+			local planB = ChamberPlanner.generate(2)
+
+			-- Assert: the room layouts must differ (rects compared structurally)
+			local roomRectsA = {}
+			local roomRectsB = {}
+			for index, room in planA.rooms do
+				roomRectsA[index] = room.rect
+			end
+			for index, room in planB.rooms do
+				roomRectsB[index] = room.rect
+			end
+			expect(deepEqual(roomRectsA, roomRectsB)).to.equal(false)
+		end)
+	end)
+
+	describe("ChamberPlanner.generate connectivity", function()
+		it("test_chamberplanner_all_walkable_cells_reachable_across_seeds", function()
+			for seed = SWEEP_BASE_SEED, SWEEP_BASE_SEED + SEED_SWEEP - 1 do
+				-- Arrange
+				local plan = ChamberPlanner.generate(seed)
+
+				-- Act
+				local distance = bfsFromSpawn(plan)
+
+				-- Assert: every walkable cell is reachable from the spawn
+				for y = 1, plan.gridCells do
+					for x = 1, plan.gridCells do
+						if plan.walkable[y][x] then
+							expect(distance[y][x] >= 0).to.equal(true)
+						end
+					end
+				end
+			end
+		end)
+	end)
+
+	describe("ChamberPlanner.generate placement rules", function()
+		it("test_chamberplanner_relays_in_distinct_non_entrance_rooms", function()
+			-- Arrange / Act
+			local plan = ChamberPlanner.generate(7)
+
+			-- Assert
+			expect(#plan.relays).to.equal(GameConfig.Chamber.RelayCount)
+			local seenRooms: { [number]: boolean } = {}
+			for _, relay in plan.relays do
+				expect(relay.roomId == plan.entranceRoomId).to.equal(false)
+				expect(seenRooms[relay.roomId]).never.to.be.ok()
+				seenRooms[relay.roomId] = true
+				-- relay cell must sit inside its room's rect
+				local rect = plan.rooms[relay.roomId].rect
+				expect(relay.cell.x >= rect.x and relay.cell.x < rect.x + rect.w).to.equal(true)
+				expect(relay.cell.y >= rect.y and relay.cell.y < rect.y + rect.h).to.equal(true)
+			end
+		end)
+
+		it("test_chamberplanner_exit_room_is_farthest_from_entrance", function()
+			-- Arrange
+			local plan = ChamberPlanner.generate(7)
+
+			-- Act: recompute room walk distances independently over the raster
+			local distance = bfsFromSpawn(plan)
+			local maxDistance = -1
+			local exitDistance = -1
+			for _, room in plan.rooms do
+				local cx, cy = roomCenter(room)
+				local d = distance[cy][cx]
+				if d > maxDistance then
+					maxDistance = d
+				end
+				if room.id == plan.exitRoomId then
+					exitDistance = d
+				end
+			end
+
+			-- Assert: exit room ties the maximum walk distance and is not the entrance
+			expect(plan.exitRoomId == plan.entranceRoomId).to.equal(false)
+			expect(exitDistance).to.equal(maxDistance)
+		end)
+
+		it("test_chamberplanner_spawn_cells_inside_entrance_room", function()
+			-- Arrange / Act
+			local plan = ChamberPlanner.generate(7)
+
+			-- Assert
+			expect(#plan.spawnCells >= 4).to.equal(true)
+			local rect = plan.rooms[plan.entranceRoomId].rect
+			for _, cell in plan.spawnCells do
+				expect(cell.x >= rect.x and cell.x < rect.x + rect.w).to.equal(true)
+				expect(cell.y >= rect.y and cell.y < rect.y + rect.h).to.equal(true)
+			end
+		end)
+	end)
+
+	describe("ChamberPlanner.generate geometry invariants", function()
+		it("test_chamberplanner_rooms_inside_footprint_without_overlap", function()
+			for seed = SWEEP_BASE_SEED, SWEEP_BASE_SEED + SEED_SWEEP - 1 do
+				-- Arrange / Act
+				local plan = ChamberPlanner.generate(seed)
+
+				-- Assert
+				for index, room in plan.rooms do
+					expect(room.rect.x >= 1).to.equal(true)
+					expect(room.rect.y >= 1).to.equal(true)
+					expect(room.rect.x + room.rect.w - 1 <= plan.gridCells).to.equal(true)
+					expect(room.rect.y + room.rect.h - 1 <= plan.gridCells).to.equal(true)
+					for otherIndex, other in plan.rooms do
+						if otherIndex > index then
+							expect(rectsOverlap(room.rect, other.rect)).to.equal(false)
+						end
+					end
+				end
+			end
+		end)
+
+		it("test_chamberplanner_generates_at_least_ten_rooms_across_seeds", function()
+			for seed = SWEEP_BASE_SEED, SWEEP_BASE_SEED + SEED_SWEEP - 1 do
+				-- Arrange / Act
+				local plan = ChamberPlanner.generate(seed)
+
+				-- Assert
+				expect(#plan.rooms >= 10).to.equal(true)
+			end
+		end)
+
+		it("test_chamberplanner_doorways_bridge_room_and_corridor_cells", function()
+			-- Arrange / Act
+			local plan = ChamberPlanner.generate(7)
+
+			-- Assert: every doorway names a real room, its inside cell is in that
+			-- room, and its outside cell is walkable corridor space
+			expect(#plan.doorways > 0).to.equal(true)
+			for _, doorway in plan.doorways do
+				local room = plan.rooms[doorway.roomId]
+				expect(room).to.be.ok()
+				local rect = room.rect
+				for _, crossing in doorway.crossings do
+					local inside = crossing.inside
+					local outside = crossing.outside
+					expect(inside.x >= rect.x and inside.x < rect.x + rect.w).to.equal(true)
+					expect(inside.y >= rect.y and inside.y < rect.y + rect.h).to.equal(true)
+					expect(plan.walkable[outside.y][outside.x]).to.equal(true)
+				end
+			end
+		end)
+	end)
+end

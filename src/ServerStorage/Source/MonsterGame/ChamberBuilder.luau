@@ -1,0 +1,615 @@
+--!strict
+
+--[[
+	Turns a ChamberPlan into anchored greybox parts (ADR-003):
+	  - one floor slab, greedy-merged wall boxes over every solid cell
+	  - per-room ceilings (halls taller, with clerestory bands), merged
+	    corridor ceilings, a lamp per room/corridor slab
+	  - a sliding door with a ProximityPrompt on every doorway
+	  - wall-mounted relay buttons (red -> green)
+	  - one oversized exit door with a status light, its alcove carved into
+	    the wall, and a touch trigger just past it
+	  - spawn pads in the entrance room
+
+	Pure construction + open/unlock tweens. All game rules (who may press
+	what, when the exit unlocks) live in ChamberServer.
+--]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+local Workspace = game:GetService("Workspace")
+
+local ChamberPlanner = require(ReplicatedStorage.Source.MonsterGame.ChamberPlanner)
+local GameConfig = require(ReplicatedStorage.Source.MonsterGame.GameConfig)
+local GameString = require(ReplicatedStorage.Source.MonsterGame.GameString)
+
+local FLOOR_COLOR = Color3.fromRGB(88, 92, 102)
+local WALL_COLOR = Color3.fromRGB(58, 64, 78)
+local CEILING_COLOR = Color3.fromRGB(44, 48, 58)
+local HALL_CEILING_COLOR = Color3.fromRGB(52, 58, 74)
+local DOOR_COLOR = Color3.fromRGB(140, 118, 76)
+local DOOR_FRAME_COLOR = Color3.fromRGB(38, 42, 52)
+local RELAY_BASE_COLOR = Color3.fromRGB(34, 38, 46)
+local RELAY_OFF_COLOR = Color3.fromRGB(214, 64, 64)
+local RELAY_ON_COLOR = Color3.fromRGB(84, 224, 128)
+local EXIT_DOOR_COLOR = Color3.fromRGB(120, 36, 36)
+local EXIT_LOCKED_LIGHT_COLOR = Color3.fromRGB(255, 70, 70)
+local EXIT_UNLOCKED_LIGHT_COLOR = Color3.fromRGB(90, 255, 140)
+local SPAWN_PAD_COLOR = Color3.fromRGB(110, 200, 130)
+local LAMP_COLOR = Color3.fromRGB(255, 236, 190)
+
+local DOOR_THICKNESS = 1
+local DOOR_PROMPT_DISTANCE = 10
+local RELAY_PROMPT_DISTANCE = 8
+local LAMP_BRIGHTNESS = 0.9
+
+export type DoorHandle = {
+	part: Part,
+	prompt: ProximityPrompt,
+	isOpen: boolean,
+}
+
+export type RelayHandle = {
+	index: number,
+	button: Part,
+	prompt: ProximityPrompt,
+	light: PointLight,
+	highlight: Highlight,
+	isPressed: boolean,
+}
+
+export type ChamberHandles = {
+	folder: Folder,
+	doors: { DoorHandle },
+	relays: { RelayHandle },
+	exitDoor: Part,
+	exitFrame: Part,
+	exitModel: Model,
+	exitLightPart: Part,
+	exitLight: PointLight,
+	exitTrigger: Part,
+	spawnCFrames: { CFrame },
+}
+
+local ChamberBuilder = {}
+ChamberBuilder._handles = nil :: ChamberHandles?
+ChamberBuilder._nextSpawnIndex = 1
+
+type PartProps = {
+	name: string,
+	size: Vector3,
+	cframe: CFrame,
+	color: Color3?,
+	material: Enum.Material?,
+	transparency: number?,
+	canCollide: boolean?,
+}
+
+local function createPart(props: PartProps, parent: Instance): Part
+	local part = Instance.new("Part")
+	part.Name = props.name
+	part.Size = props.size
+	part.CFrame = props.cframe
+	part.Color = props.color or WALL_COLOR
+	part.Material = props.material or Enum.Material.SmoothPlastic
+	part.Transparency = props.transparency or 0
+	part.CanCollide = if props.canCollide == nil then true else props.canCollide
+	part.CanTouch = false
+	part.Anchored = true
+	part.Parent = parent
+	return part
+end
+
+-- World-space center of a grid cell (cell rows grow toward +Z / south).
+local function cellCenter(plan: ChamberPlanner.ChamberPlan, x: number, y: number): Vector3
+	local half = plan.gridCells * plan.cellStuds / 2
+	return Vector3.new(
+		(x - 0.5) * plan.cellStuds - half,
+		0,
+		GameConfig.Chamber.CenterZOffsetStuds + (y - 0.5) * plan.cellStuds - half
+	)
+end
+
+local function rectCenterAndSize(plan: ChamberPlanner.ChamberPlan, rect: ChamberPlanner.CellRect): (Vector3, Vector3)
+	local minCorner = cellCenter(plan, rect.x, rect.y) - Vector3.new(plan.cellStuds / 2, 0, plan.cellStuds / 2)
+	local size = Vector3.new(rect.w * plan.cellStuds, 0, rect.h * plan.cellStuds)
+	return minCorner + size / 2, size
+end
+
+-- Greedy rectangle merge over a boolean cell mask, emitting one rect per box.
+local function mergeRects(mask: { { boolean } }, gridCells: number): { ChamberPlanner.CellRect }
+	local visited: { { boolean } } = {}
+	for y = 1, gridCells do
+		visited[y] = table.create(gridCells, false)
+	end
+	local rects: { ChamberPlanner.CellRect } = {}
+	for y = 1, gridCells do
+		for x = 1, gridCells do
+			if mask[y][x] and not visited[y][x] then
+				local w = 0
+				while x + w <= gridCells and mask[y][x + w] and not visited[y][x + w] do
+					w += 1
+				end
+				local h = 1
+				while y + h <= gridCells do
+					local rowClear = true
+					for dx = 0, w - 1 do
+						if not mask[y + h][x + dx] or visited[y + h][x + dx] then
+							rowClear = false
+							break
+						end
+					end
+					if not rowClear then
+						break
+					end
+					h += 1
+				end
+				for dy = 0, h - 1 do
+					for dx = 0, w - 1 do
+						visited[y + dy][x + dx] = true
+					end
+				end
+				table.insert(rects, { x = x, y = y, w = w, h = h })
+			end
+		end
+	end
+	return rects
+end
+
+local function addLamp(parent: Instance, position: Vector3, rangeStuds: number)
+	local lamp = createPart({
+		name = "ChamberLamp",
+		size = Vector3.new(2, 0.4, 2),
+		cframe = CFrame.new(position),
+		color = LAMP_COLOR,
+		material = Enum.Material.Neon,
+		canCollide = false,
+	}, parent)
+	local light = Instance.new("PointLight")
+	light.Color = LAMP_COLOR
+	light.Brightness = LAMP_BRIGHTNESS
+	light.Range = rangeStuds
+	light.Shadows = false
+	light.Parent = lamp
+end
+
+-- The alcove carved behind the exit door: the two cells past the exit cell,
+-- clamped to the grid (a relaxed exit spot may have fewer usable cells).
+local function getAlcoveCells(plan: ChamberPlanner.ChamberPlan): { ChamberPlanner.Cell }
+	local cells: { ChamberPlanner.Cell } = {}
+	for step = 1, 2 do
+		local x = plan.exit.cell.x + plan.exit.dir.x * step
+		local y = plan.exit.cell.y + plan.exit.dir.y * step
+		if x >= 1 and x <= plan.gridCells and y >= 1 and y <= plan.gridCells and not plan.walkable[y][x] then
+			table.insert(cells, { x = x, y = y })
+		end
+	end
+	return cells
+end
+
+local function buildDoor(
+	plan: ChamberPlanner.ChamberPlan,
+	doorway: ChamberPlanner.Doorway,
+	parent: Instance
+): DoorHandle
+	local wallHeight = GameConfig.Chamber.WallHeightStuds
+	local first = doorway.crossings[1]
+	local last = doorway.crossings[#doorway.crossings]
+
+	-- The door plane sits on the boundary between inside and outside cells.
+	local firstMid = (cellCenter(plan, first.inside.x, first.inside.y)
+		+ cellCenter(plan, first.outside.x, first.outside.y)) / 2
+	local lastMid = (cellCenter(plan, last.inside.x, last.inside.y)
+		+ cellCenter(plan, last.outside.x, last.outside.y)) / 2
+	local center = (firstMid + lastMid) / 2 + Vector3.new(0, wallHeight / 2, 0)
+
+	local spanStuds = #doorway.crossings * plan.cellStuds
+	local size: Vector3
+	if doorway.dir.x ~= 0 then
+		size = Vector3.new(DOOR_THICKNESS, wallHeight - 0.1, spanStuds)
+	else
+		size = Vector3.new(spanStuds, wallHeight - 0.1, DOOR_THICKNESS)
+	end
+
+	local door = createPart({
+		name = "ChamberDoor",
+		size = size,
+		cframe = CFrame.new(center),
+		color = DOOR_COLOR,
+		material = Enum.Material.Metal,
+	}, parent)
+
+	local prompt = Instance.new("ProximityPrompt")
+	prompt.ActionText = GameString.ChamberDoorPromptAction
+	prompt.ObjectText = GameString.ChamberDoorPromptObject
+	prompt.MaxActivationDistance = DOOR_PROMPT_DISTANCE
+	prompt.RequiresLineOfSight = false
+	prompt.Style = Enum.ProximityPromptStyle.Default
+	prompt.Parent = door
+
+	return { part = door, prompt = prompt, isOpen = false }
+end
+
+local function buildRelay(
+	plan: ChamberPlanner.ChamberPlan,
+	relay: ChamberPlanner.Relay,
+	index: number,
+	parent: Instance
+): RelayHandle
+	local wallDir = Vector3.new(relay.dir.x, 0, relay.dir.y)
+	local cellPosition = cellCenter(plan, relay.cell.x, relay.cell.y)
+	-- Mount flush against the wall face of the relay's cell.
+	local mountCenter = cellPosition + wallDir * (plan.cellStuds / 2 - 0.6) + Vector3.new(0, 4.5, 0)
+
+	-- Base + button live in one Model so a single Highlight glows the whole unit.
+	local relayModel = Instance.new("Model")
+	relayModel.Name = "ChamberRelay"
+	relayModel.Parent = parent
+
+	createPart({
+		name = "ChamberRelayBase",
+		size = Vector3.new(3, 5, 3) - wallDir:Abs() * Vector3.new(2, 0, 2) * 0.5,
+		cframe = CFrame.new(mountCenter),
+		color = RELAY_BASE_COLOR,
+		material = Enum.Material.DiamondPlate,
+	}, relayModel)
+
+	local button = createPart({
+		name = "ChamberRelayButton",
+		size = Vector3.new(1.6, 1.6, 1.6),
+		cframe = CFrame.new(mountCenter - wallDir * 1.2),
+		color = RELAY_OFF_COLOR,
+		material = Enum.Material.Neon,
+	}, relayModel)
+
+	local light = Instance.new("PointLight")
+	light.Color = RELAY_OFF_COLOR
+	light.Brightness = 1.2
+	light.Range = 14
+	light.Shadows = false
+	light.Parent = button
+
+	local prompt = Instance.new("ProximityPrompt")
+	prompt.ActionText = GameString.ChamberRelayPromptAction
+	prompt.ObjectText = GameString.ChamberRelayPromptObject
+	prompt.MaxActivationDistance = RELAY_PROMPT_DISTANCE
+	prompt.RequiresLineOfSight = false
+	prompt.HoldDuration = 0.35
+	prompt.Parent = button
+
+	-- Way-finding marker: unpressed relays glow through walls; removed on press.
+	local highlight = Instance.new("Highlight")
+	highlight.FillColor = RELAY_OFF_COLOR
+	highlight.OutlineColor = RELAY_OFF_COLOR
+	highlight.FillTransparency = 0.55
+	highlight.OutlineTransparency = 0
+	highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	highlight.Adornee = relayModel
+	highlight.Parent = relayModel
+
+	return {
+		index = index,
+		button = button,
+		prompt = prompt,
+		light = light,
+		highlight = highlight,
+		isPressed = false,
+	}
+end
+
+--- Build the chamber world from a plan. Returns handles for ChamberServer.
+function ChamberBuilder.build(plan: ChamberPlanner.ChamberPlan): ChamberHandles
+	assert(not ChamberBuilder._handles, "ChamberBuilder.build() called while a chamber exists")
+
+	local config = GameConfig.Chamber
+	local wallHeight = config.WallHeightStuds
+	local footprint = plan.gridCells * plan.cellStuds
+
+	local folder = Instance.new("Folder")
+	folder.Name = "Chamber"
+
+	-- Floor: one slab under the whole footprint.
+	createPart({
+		name = "ChamberFloor",
+		size = Vector3.new(footprint, 2, footprint),
+		cframe = CFrame.new(0, -1, config.CenterZOffsetStuds),
+		color = FLOOR_COLOR,
+		material = Enum.Material.Concrete,
+	}, folder)
+
+	-- Walls: every solid cell except the exit alcove, greedy-merged into boxes.
+	local alcoveCells = getAlcoveCells(plan)
+	local solid: { { boolean } } = {}
+	for y = 1, plan.gridCells do
+		solid[y] = {}
+		for x = 1, plan.gridCells do
+			solid[y][x] = not plan.walkable[y][x]
+		end
+	end
+	for _, cell in alcoveCells do
+		solid[cell.y][cell.x] = false
+	end
+	for _, rect in mergeRects(solid, plan.gridCells) do
+		local center, size = rectCenterAndSize(plan, rect)
+		createPart({
+			name = "ChamberWall",
+			size = Vector3.new(size.X, wallHeight, size.Z),
+			cframe = CFrame.new(center + Vector3.new(0, wallHeight / 2, 0)),
+			color = WALL_COLOR,
+			material = Enum.Material.Concrete,
+		}, folder)
+	end
+
+	-- Room ceilings + lamps; halls get a raised ceiling with clerestory bands.
+	local inRoom: { { boolean } } = {}
+	for y = 1, plan.gridCells do
+		inRoom[y] = table.create(plan.gridCells, false)
+	end
+	for _, room in plan.rooms do
+		local ceilingHeight = if room.kind == "hall" then config.HallHeightStuds else wallHeight
+		local center, size = rectCenterAndSize(plan, room.rect)
+		createPart({
+			name = "ChamberCeiling",
+			size = Vector3.new(size.X, 1, size.Z),
+			cframe = CFrame.new(center + Vector3.new(0, ceilingHeight + 0.5, 0)),
+			color = if room.kind == "hall" then HALL_CEILING_COLOR else CEILING_COLOR,
+			material = Enum.Material.Concrete,
+		}, folder)
+		if room.kind == "hall" then
+			-- Clerestory bands close the gap between wall top and hall ceiling.
+			local bandHeight = config.HallHeightStuds - wallHeight
+			local bandY = wallHeight + bandHeight / 2
+			for _, band in {
+				{ offset = Vector3.new(0, 0, -size.Z / 2), size = Vector3.new(size.X + 2, bandHeight, 1) },
+				{ offset = Vector3.new(0, 0, size.Z / 2), size = Vector3.new(size.X + 2, bandHeight, 1) },
+				{ offset = Vector3.new(-size.X / 2, 0, 0), size = Vector3.new(1, bandHeight, size.Z + 2) },
+				{ offset = Vector3.new(size.X / 2, 0, 0), size = Vector3.new(1, bandHeight, size.Z + 2) },
+			} do
+				createPart({
+					name = "ChamberHallBand",
+					size = band.size,
+					cframe = CFrame.new(center + band.offset + Vector3.new(0, bandY, 0)),
+					color = WALL_COLOR,
+					material = Enum.Material.Concrete,
+				}, folder)
+			end
+		end
+		addLamp(
+			folder,
+			center + Vector3.new(0, ceilingHeight - 0.7, 0),
+			math.max(size.X, size.Z) * 1.2
+		)
+		for y = room.rect.y, room.rect.y + room.rect.h - 1 do
+			for x = room.rect.x, room.rect.x + room.rect.w - 1 do
+				inRoom[y][x] = true
+			end
+		end
+	end
+
+	-- Corridor ceilings (walkable cells outside every room) + a lamp per slab.
+	local corridorMask: { { boolean } } = {}
+	for y = 1, plan.gridCells do
+		corridorMask[y] = {}
+		for x = 1, plan.gridCells do
+			corridorMask[y][x] = plan.walkable[y][x] and not inRoom[y][x]
+		end
+	end
+	for _, rect in mergeRects(corridorMask, plan.gridCells) do
+		local center, size = rectCenterAndSize(plan, rect)
+		createPart({
+			name = "ChamberCorridorCeiling",
+			size = Vector3.new(size.X, 1, size.Z),
+			cframe = CFrame.new(center + Vector3.new(0, wallHeight + 0.5, 0)),
+			color = CEILING_COLOR,
+			material = Enum.Material.Concrete,
+		}, folder)
+		addLamp(folder, center + Vector3.new(0, wallHeight - 0.7, 0), math.max(size.X, size.Z) * 1.1)
+	end
+
+	-- Interior doors.
+	local doors: { DoorHandle } = {}
+	for _, doorway in plan.doorways do
+		table.insert(doors, buildDoor(plan, doorway, folder))
+	end
+
+	-- Relays.
+	local relays: { RelayHandle } = {}
+	for index, relay in plan.relays do
+		table.insert(relays, buildRelay(plan, relay, index, folder))
+	end
+
+	-- Exit door + alcove + status light + trigger. Door, frame, and light live
+	-- in one Model so the unlock Highlight glows the whole assembly (a
+	-- Highlight never renders on fully transparent parts, so it must adorn
+	-- real geometry; frame + light stay put after the door slides away).
+	local exitModel = Instance.new("Model")
+	exitModel.Name = "ChamberExit"
+	exitModel.Parent = folder
+	local exitDirWorld = Vector3.new(plan.exit.dir.x, 0, plan.exit.dir.y)
+	local exitCellPosition = cellCenter(plan, plan.exit.cell.x, plan.exit.cell.y)
+	local exitPlane = exitCellPosition + exitDirWorld * (plan.cellStuds / 2)
+	local exitDoorSize = if plan.exit.dir.x ~= 0
+		then Vector3.new(1.5, wallHeight - 0.1, plan.cellStuds)
+		else Vector3.new(plan.cellStuds, wallHeight - 0.1, 1.5)
+	local exitDoor = createPart({
+		name = "ChamberExitDoor",
+		size = exitDoorSize,
+		cframe = CFrame.new(exitPlane + Vector3.new(0, wallHeight / 2, 0)),
+		color = EXIT_DOOR_COLOR,
+		material = Enum.Material.CorrodedMetal,
+	}, exitModel)
+	local exitFrameSize = if plan.exit.dir.x ~= 0
+		then Vector3.new(2, 1.2, plan.cellStuds + 2)
+		else Vector3.new(plan.cellStuds + 2, 1.2, 2)
+	local exitFrame = createPart({
+		name = "ChamberExitFrame",
+		size = exitFrameSize,
+		cframe = CFrame.new(exitPlane + Vector3.new(0, wallHeight - 0.5, 0)),
+		color = DOOR_FRAME_COLOR,
+		material = Enum.Material.DiamondPlate,
+	}, exitModel)
+
+	local exitLightPart = createPart({
+		name = "ChamberExitLight",
+		size = Vector3.new(1.2, 1.2, 1.2),
+		cframe = CFrame.new(exitPlane - exitDirWorld * 1.6 + Vector3.new(0, wallHeight - 2, 0)),
+		color = EXIT_LOCKED_LIGHT_COLOR,
+		material = Enum.Material.Neon,
+		canCollide = false,
+	}, exitModel)
+	local exitLight = Instance.new("PointLight")
+	exitLight.Color = EXIT_LOCKED_LIGHT_COLOR
+	exitLight.Brightness = 1.6
+	exitLight.Range = 18
+	exitLight.Shadows = false
+	exitLight.Parent = exitLightPart
+
+	local exitTrigger: Part
+	if #alcoveCells > 0 then
+		local first = cellCenter(plan, alcoveCells[1].x, alcoveCells[1].y)
+		local last = cellCenter(plan, alcoveCells[#alcoveCells].x, alcoveCells[#alcoveCells].y)
+		local center = (first + last) / 2
+		local span = (last - first):Abs() + Vector3.new(plan.cellStuds, 0, plan.cellStuds)
+		-- Ceiling over the carved alcove.
+		createPart({
+			name = "ChamberAlcoveCeiling",
+			size = Vector3.new(span.X, 1, span.Z),
+			cframe = CFrame.new(center + Vector3.new(0, wallHeight + 0.5, 0)),
+			color = CEILING_COLOR,
+			material = Enum.Material.Concrete,
+		}, folder)
+		exitTrigger = createPart({
+			name = "ChamberExitTrigger",
+			size = Vector3.new(span.X, wallHeight - 1, span.Z),
+			cframe = CFrame.new(center + Vector3.new(0, wallHeight / 2, 0)),
+			transparency = 1,
+			canCollide = false,
+		}, folder)
+	else
+		-- Relaxed exit spot with no carvable alcove: trigger sits on the
+		-- doorline itself (still gated by the unlock in ChamberServer).
+		exitTrigger = createPart({
+			name = "ChamberExitTrigger",
+			size = exitDoorSize + Vector3.new(2, 0, 2),
+			cframe = CFrame.new(exitPlane + Vector3.new(0, wallHeight / 2, 0)),
+			transparency = 1,
+			canCollide = false,
+		}, folder)
+	end
+	exitTrigger.CanTouch = true
+
+	-- Spawn pads.
+	local spawnCFrames: { CFrame } = {}
+	for _, cell in plan.spawnCells do
+		local position = cellCenter(plan, cell.x, cell.y)
+		createPart({
+			name = "ChamberSpawnPad",
+			size = Vector3.new(plan.cellStuds - 0.5, 0.4, plan.cellStuds - 0.5),
+			cframe = CFrame.new(position + Vector3.new(0, 0.2, 0)),
+			color = SPAWN_PAD_COLOR,
+			material = Enum.Material.Neon,
+		}, folder)
+		table.insert(spawnCFrames, CFrame.new(position + Vector3.new(0, 4, 0)))
+	end
+
+	folder.Parent = Workspace
+
+	local handles: ChamberHandles = {
+		folder = folder,
+		doors = doors,
+		relays = relays,
+		exitDoor = exitDoor,
+		exitFrame = exitFrame,
+		exitModel = exitModel,
+		exitLightPart = exitLightPart,
+		exitLight = exitLight,
+		exitTrigger = exitTrigger,
+		spawnCFrames = spawnCFrames,
+	}
+	ChamberBuilder._handles = handles
+	ChamberBuilder._nextSpawnIndex = 1
+	return handles
+end
+
+function ChamberBuilder.isBuilt(): boolean
+	return ChamberBuilder._handles ~= nil
+end
+
+--- Round-robin spawn pad in the entrance room (used by CharacterSpawner).
+function ChamberBuilder.getNextSpawnCFrame(): CFrame
+	local handles = assert(ChamberBuilder._handles, "Chamber is not built")
+	local spawnCFrame = handles.spawnCFrames[ChamberBuilder._nextSpawnIndex]
+	ChamberBuilder._nextSpawnIndex = (ChamberBuilder._nextSpawnIndex % #handles.spawnCFrames) + 1
+	return spawnCFrame
+end
+
+--- Slide an interior door up into its frame; it stays open.
+function ChamberBuilder.openDoor(door: DoorHandle)
+	if door.isOpen then
+		return
+	end
+	door.isOpen = true
+	door.prompt:Destroy()
+	local tween = TweenService:Create(
+		door.part,
+		TweenInfo.new(GameConfig.Chamber.DoorOpenSeconds, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+		{ CFrame = door.part.CFrame + Vector3.new(0, door.part.Size.Y - 0.6, 0) }
+	)
+	tween.Completed:Once(function()
+		door.part.CanCollide = false
+	end)
+	tween:Play()
+end
+
+--- Turn a relay green. Rules (once-only, counting) live in ChamberServer.
+function ChamberBuilder.markRelayPressed(relay: RelayHandle)
+	if relay.isPressed then
+		return
+	end
+	relay.isPressed = true
+	relay.prompt:Destroy()
+	relay.highlight:Destroy() -- only unpressed relays keep the way-finding glow
+	relay.button.Color = RELAY_ON_COLOR
+	relay.light.Color = RELAY_ON_COLOR
+	relay.light.Brightness = 2
+end
+
+--- Flip the status light green, mark the exit through walls, and slide the
+--- exit door open.
+function ChamberBuilder.openExitDoor()
+	local handles = assert(ChamberBuilder._handles, "Chamber is not built")
+	handles.exitLightPart.Color = EXIT_UNLOCKED_LIGHT_COLOR
+	handles.exitLight.Color = EXIT_UNLOCKED_LIGHT_COLOR
+	handles.exitLight.Brightness = 2.4
+
+	-- Way-finding marker on the whole exit assembly; the frame and light stay
+	-- put after the door slides away, keeping the doorway marked.
+	local highlight = Instance.new("Highlight")
+	highlight.FillColor = EXIT_UNLOCKED_LIGHT_COLOR
+	highlight.OutlineColor = EXIT_UNLOCKED_LIGHT_COLOR
+	highlight.FillTransparency = 0.55
+	highlight.OutlineTransparency = 0
+	highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	highlight.Adornee = handles.exitModel
+	highlight.Parent = handles.exitModel
+	local tween = TweenService:Create(
+		handles.exitDoor,
+		TweenInfo.new(1.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+		{ CFrame = handles.exitDoor.CFrame + Vector3.new(0, handles.exitDoor.Size.Y - 0.6, 0) }
+	)
+	tween.Completed:Once(function()
+		handles.exitDoor.CanCollide = false
+	end)
+	tween:Play()
+end
+
+--- Tear the chamber down completely (end of run).
+function ChamberBuilder.destroy()
+	local handles = ChamberBuilder._handles
+	if handles then
+		handles.folder:Destroy()
+		ChamberBuilder._handles = nil
+	end
+end
+
+return ChamberBuilder

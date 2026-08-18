@@ -16,16 +16,22 @@ export type EnumType =
 	| "PlayerDataUpdated"
 	| "PlayerDataSaved"
 	| "ResetData"
--- TODO: Add your gameplay remote event names here.
--- | "MyGameplayEvent"
+	| "MonsterGameSnapshot"
+	| "CastMutationVote"
+	| "RequestPlayAgain"
+	| "MutationTelegraph"
+	| "MutationHit"
 
 local RemoteEventName = {
 	PlayerDataLoaded = "PlayerDataLoaded" :: "PlayerDataLoaded",
 	PlayerDataUpdated = "PlayerDataUpdated" :: "PlayerDataUpdated",
 	PlayerDataSaved = "PlayerDataSaved" :: "PlayerDataSaved",
 	ResetData = "ResetData" :: "ResetData",
-	-- TODO: Add your gameplay remote event names here.
-	-- MyGameplayEvent = "MyGameplayEvent" :: "MyGameplayEvent",
+	MonsterGameSnapshot = "MonsterGameSnapshot" :: "MonsterGameSnapshot", -- server -> all: full game state snapshot
+	CastMutationVote = "CastMutationVote" :: "CastMutationVote", -- client -> server: vote (or re-vote) for a mutation
+	RequestPlayAgain = "RequestPlayAgain" :: "RequestPlayAgain", -- client -> server: restart the run from the Result screen
+	MutationTelegraph = "MutationTelegraph" :: "MutationTelegraph", -- server -> all: an attack telegraph began (clients render it)
+	MutationHit = "MutationHit" :: "MutationHit", -- server -> all: a player lost Integrity (userId, cause, remaining)
 }
 
 return RemoteEventName

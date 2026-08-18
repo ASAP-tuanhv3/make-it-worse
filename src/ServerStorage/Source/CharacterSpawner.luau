@@ -9,6 +9,14 @@
 --]]
 
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerStorage = game:GetService("ServerStorage")
+
+local GamePhase = require(ReplicatedStorage.Source.MonsterGame.GamePhase)
+local ArenaBuilder = require(ServerStorage.Source.MonsterGame.ArenaBuilder)
+local ChamberBuilder = require(ServerStorage.Source.MonsterGame.ChamberBuilder)
+local GameLoopServer = require(ServerStorage.Source.MonsterGame.GameLoopServer)
+local LobbyBuilder = require(ServerStorage.Source.MonsterGame.LobbyBuilder)
 
 local CharacterSpawner = {}
 
@@ -33,14 +41,24 @@ function CharacterSpawner.stopRespawnLoop(player: Player)
 end
 
 function CharacterSpawner.spawnCharacter(player: Player)
-	-- TODO: Customize the spawn location here.
-	-- Example: teleport to a named SpawnPart in Workspace
-	--   player:LoadCharacter()
-	--   local spawnPart = workspace:FindFirstChild("SpawnLocation")
-	--   if spawnPart and player.Character then
-	--     player.Character:PivotTo(spawnPart.CFrame * CFrame.new(0, 3, 0))
-	--   end
 	player:LoadCharacter()
+
+	local character = player.Character
+	if not character then
+		return
+	end
+
+	-- No run in progress -> the underground lobby; chamber run -> the chamber
+	-- entrance; otherwise straight into the Test Lab so mid-run respawns and
+	-- late joiners land in the action.
+	local phase = GameLoopServer.getPhase()
+	if phase == GamePhase.Waiting and LobbyBuilder.isBuilt() then
+		character:PivotTo(LobbyBuilder.getNextSpawnCFrame())
+	elseif phase == GamePhase.Chamber and ChamberBuilder.isBuilt() then
+		character:PivotTo(ChamberBuilder.getNextSpawnCFrame())
+	elseif ArenaBuilder.isBuilt() then
+		character:PivotTo(ArenaBuilder.getNextSpawnCFrame())
+	end
 end
 
 return CharacterSpawner

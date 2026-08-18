@@ -1,0 +1,286 @@
+--!strict
+
+--[[
+	Client orchestrator for BUILD A MONSTER... THEN RUN!
+
+	Consumes game state snapshots from the server and drives:
+	  - which UI layer is visible per phase (vote / HUD / result / banners)
+	  - scripted camera moments (assembly reveal, result framing)
+	  - Captured spectating (follow an active player, switch on demand)
+	  - cause-of-hit feedback
+
+	All game logic lives on the server; this module only presents it.
+--]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Network = require(ReplicatedStorage.Source.Network)
+local UIHandler = require(ReplicatedStorage.Source.UI.UIHandler)
+local UILayerId = require(ReplicatedStorage.Source.SharedConstants.UILayerId)
+local GamePhase = require(ReplicatedStorage.Source.MonsterGame.GamePhase)
+local GameConfig = require(ReplicatedStorage.Source.MonsterGame.GameConfig)
+local HitCause = require(ReplicatedStorage.Source.MonsterGame.HitCause)
+local MutationInfo = require(ReplicatedStorage.Source.MonsterGame.MutationInfo)
+local GameString = require(ReplicatedStorage.Source.MonsterGame.GameString)
+local GameTypes = require(ReplicatedStorage.Source.MonsterGame.GameTypes)
+local AttackVisualsClient = require(ReplicatedStorage.Source.MonsterGame.Client.AttackVisualsClient)
+local CameraDirector = require(ReplicatedStorage.Source.MonsterGame.Client.CameraDirector)
+local UIAnnouncement = require(ReplicatedStorage.Source.UI.UILayers.UIAnnouncement)
+local UIMutationVote = require(ReplicatedStorage.Source.UI.UILayers.UIMutationVote)
+local UISurvivalHud = require(ReplicatedStorage.Source.UI.UILayers.UISurvivalHud)
+local UIRunResult = require(ReplicatedStorage.Source.UI.UILayers.UIRunResult)
+
+local localPlayer = Players.LocalPlayer :: Player
+
+local MonsterGameClient = {}
+MonsterGameClient._currentPhase = GamePhase.Waiting :: GamePhase.EnumType
+MonsterGameClient._isSpectating = false
+MonsterGameClient._spectateTargetUserId = nil :: number?
+MonsterGameClient._latestSnapshot = nil :: GameTypes.GameSnapshotType?
+MonsterGameClient._lastChamberState = nil :: GameTypes.ChamberStateType?
+
+local function getCauseDisplayName(cause: string): string
+	local info = MutationInfo[cause :: any]
+	if info then
+		return info.displayName
+	end
+	return GameString.TheLabMadeItWorse
+end
+
+local function buildContributorCallout(snapshot: GameTypes.GameSnapshotType): string
+	local mutationId = snapshot.winningMutationId
+	if not mutationId then
+		return ""
+	end
+	local mutationName = MutationInfo[mutationId].displayName
+	local names = snapshot.winnerContributorNames or {}
+
+	if #names == 0 then
+		return string.format(GameString.MadeItWorseFormat, GameString.TheLabMadeItWorse, mutationName)
+	elseif #names == 1 then
+		return string.format(GameString.MadeItWorseFormat, names[1], mutationName)
+	else
+		return string.format(GameString.MadeItWorsePlusFormat, names[1], #names - 1, mutationName)
+	end
+end
+
+local function getMyState(snapshot: GameTypes.GameSnapshotType): GameTypes.PlayerStateType?
+	for _, playerState in snapshot.playerStates do
+		if playerState.userId == localPlayer.UserId then
+			return playerState
+		end
+	end
+	return nil
+end
+
+local function getActiveOtherPlayers(snapshot: GameTypes.GameSnapshotType): { Player }
+	local activePlayers: { Player } = {}
+	for _, playerState in snapshot.playerStates do
+		if not playerState.isCaptured and playerState.userId ~= localPlayer.UserId then
+			local player = Players:GetPlayerByUserId(playerState.userId)
+			if player then
+				table.insert(activePlayers, player)
+			end
+		end
+	end
+	return activePlayers
+end
+
+local function stopSpectating()
+	if MonsterGameClient._isSpectating then
+		MonsterGameClient._isSpectating = false
+		MonsterGameClient._spectateTargetUserId = nil
+		UISurvivalHud.setCapturedInfo(nil)
+		UISurvivalHud.setSpectatingName(nil)
+		CameraDirector.restore()
+	end
+end
+
+local function updateSpectating(snapshot: GameTypes.GameSnapshotType)
+	local myState = getMyState(snapshot)
+	local shouldSpectate = snapshot.phase == GamePhase.Survival and myState ~= nil and myState.isCaptured
+
+	if not shouldSpectate then
+		stopSpectating()
+		return
+	end
+
+	local capturedBy = (myState :: GameTypes.PlayerStateType).capturedByCause
+	local capturedText = if capturedBy ~= nil and capturedBy ~= HitCause.Fall
+		then string.format(GameString.CapturedByFormat, getCauseDisplayName(capturedBy))
+		else GameString.CapturedByTheLab
+	UISurvivalHud.setCapturedInfo(capturedText)
+	MonsterGameClient._isSpectating = true
+
+	-- Keep following a valid active player
+	local activeOthers = getActiveOtherPlayers(snapshot)
+	if #activeOthers == 0 then
+		UISurvivalHud.setSpectatingName(nil)
+		return
+	end
+
+	local currentTarget: Player? = nil
+	for _, player in activeOthers do
+		if player.UserId == MonsterGameClient._spectateTargetUserId then
+			currentTarget = player
+			break
+		end
+	end
+	if not currentTarget then
+		currentTarget = activeOthers[1]
+		MonsterGameClient._spectateTargetUserId = (currentTarget :: Player).UserId
+	end
+
+	CameraDirector.spectate(currentTarget :: Player)
+	UISurvivalHud.setSpectatingName((currentTarget :: Player).DisplayName)
+end
+
+local function cycleSpectateTarget(snapshot: GameTypes.GameSnapshotType?)
+	if not snapshot or not MonsterGameClient._isSpectating then
+		return
+	end
+	local activeOthers = getActiveOtherPlayers(snapshot)
+	if #activeOthers == 0 then
+		return
+	end
+
+	local currentIndex = 0
+	for index, player in activeOthers do
+		if player.UserId == MonsterGameClient._spectateTargetUserId then
+			currentIndex = index
+			break
+		end
+	end
+	local nextTarget = activeOthers[(currentIndex % #activeOthers) + 1]
+	MonsterGameClient._spectateTargetUserId = nextTarget.UserId
+	CameraDirector.spectate(nextTarget)
+	UISurvivalHud.setSpectatingName(nextTarget.DisplayName)
+end
+
+local function onPhaseChanged(snapshot: GameTypes.GameSnapshotType)
+	local phase = snapshot.phase
+
+	-- Default layer state per phase; each branch opts back in
+	UIHandler.hide(UILayerId.MutationVote)
+	UIHandler.hide(UILayerId.RunResult)
+	UIHandler.hide(UILayerId.SurvivalHud)
+
+	if phase == GamePhase.Waiting then
+		UIAnnouncement.hideBanner()
+		stopSpectating()
+		CameraDirector.restore()
+	elseif phase == GamePhase.Chamber then
+		stopSpectating()
+		CameraDirector.restore()
+		MonsterGameClient._lastChamberState = nil
+		UIAnnouncement.showBanner(GameString.FindTheRelays, "", 4)
+	elseif phase == GamePhase.Intro then
+		stopSpectating()
+		CameraDirector.restore()
+		UIAnnouncement.showBanner(GameString.ChooseWhatWillChaseYou, "", GameConfig.Run.IntroSeconds)
+	elseif phase == GamePhase.Vote then
+		UIAnnouncement.hideBanner()
+		UIHandler.show(UILayerId.MutationVote)
+		UIMutationVote.beginVote(snapshot)
+	elseif phase == GamePhase.Assembly then
+		local mutationId = snapshot.winningMutationId
+		local subtitle = if mutationId then MutationInfo[mutationId].counterplayText else ""
+		UIAnnouncement.showBanner(buildContributorCallout(snapshot), subtitle, GameConfig.Run.AssemblySeconds)
+		CameraDirector.focusOnMonsterAsync(GameConfig.Run.AssemblySeconds - 0.3)
+	elseif phase == GamePhase.Survival then
+		UIAnnouncement.hideBanner()
+		UIHandler.show(UILayerId.SurvivalHud)
+		UISurvivalHud.updateSnapshot(snapshot)
+	elseif phase == GamePhase.Debrief then
+		stopSpectating()
+		CameraDirector.restore()
+		local subtitle = if snapshot.lastSurvivorName
+			then string.format(GameString.LastSurvivorFormat, snapshot.lastSurvivorName)
+			else ""
+		UIAnnouncement.showBanner(GameString.YouSurvivedYourIdea, subtitle, GameConfig.Run.DebriefSeconds)
+	elseif phase == GamePhase.Result then
+		UIAnnouncement.hideBanner()
+		stopSpectating()
+		UIHandler.show(UILayerId.RunResult)
+		UIRunResult.displayResult(snapshot)
+		CameraDirector.showResultView()
+	end
+end
+
+-- Chamber progress rides the snapshot: announce relay presses, the exit
+-- unlock, and the cleared moment as their values change.
+local function updateChamberAnnouncements(snapshot: GameTypes.GameSnapshotType)
+	local chamber = snapshot.chamber
+	if not chamber then
+		return
+	end
+	local previous = MonsterGameClient._lastChamberState
+	MonsterGameClient._lastChamberState = chamber
+
+	if chamber.cleared and (not previous or not previous.cleared) then
+		UIAnnouncement.showBanner(GameString.ChamberCleared, "", 3)
+	elseif chamber.exitUnlocked and (not previous or not previous.exitUnlocked) then
+		UIAnnouncement.showBanner(GameString.ExitUnlocked, "", 4)
+	elseif previous and chamber.relaysPressed > previous.relaysPressed then
+		local progress = string.format(GameString.RelayProgressFormat, chamber.relaysPressed, chamber.relayTotal)
+		UIAnnouncement.showBanner(progress, "", 2.5)
+	end
+end
+
+local function onSnapshot(snapshot: GameTypes.GameSnapshotType)
+	local previousPhase = MonsterGameClient._currentPhase
+	MonsterGameClient._currentPhase = snapshot.phase
+	MonsterGameClient._latestSnapshot = snapshot
+
+	if snapshot.phase ~= previousPhase then
+		onPhaseChanged(snapshot)
+	end
+
+	-- Continuous updates within a phase
+	if snapshot.phase == GamePhase.Chamber then
+		updateChamberAnnouncements(snapshot)
+	elseif snapshot.phase == GamePhase.Vote then
+		UIMutationVote.updateVotes(snapshot)
+	elseif snapshot.phase == GamePhase.Survival then
+		UISurvivalHud.updateSnapshot(snapshot)
+		updateSpectating(snapshot)
+	elseif snapshot.phase == GamePhase.Result then
+		UIRunResult.displayResult(snapshot)
+	end
+end
+
+local function onMutationHit(payload: { [string]: any })
+	if payload.userId ~= localPlayer.UserId then
+		return
+	end
+
+	local cause = payload.cause :: string
+	local text = if cause == HitCause.Fall
+		then GameString.FellOutOfTheLab
+		else string.format(GameString.HitByFormat, getCauseDisplayName(cause))
+	UISurvivalHud.showHitFeedback(text)
+end
+
+function MonsterGameClient.start()
+	local playerGui = localPlayer:WaitForChild("PlayerGui")
+
+	UIAnnouncement.setup(playerGui)
+	UIMutationVote.setup(playerGui)
+	UISurvivalHud.setup(playerGui)
+	UIRunResult.setup(playerGui)
+
+	AttackVisualsClient.start()
+
+	UISurvivalHud.nextSurvivorRequested:Connect(function()
+		cycleSpectateTarget(MonsterGameClient._latestSnapshot)
+	end)
+
+	Network.connectEvent(Network.RemoteEvents.MonsterGameSnapshot, function(snapshot: { [string]: any })
+		onSnapshot(snapshot :: GameTypes.GameSnapshotType)
+	end, Network.t.table)
+
+	Network.connectEvent(Network.RemoteEvents.MutationHit, onMutationHit, Network.t.table)
+end
+
+return MonsterGameClient
