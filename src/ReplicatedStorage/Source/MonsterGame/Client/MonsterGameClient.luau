@@ -22,6 +22,8 @@ local UILayerId = require(ReplicatedStorage.Source.SharedConstants.UILayerId)
 local GamePhase = require(ReplicatedStorage.Source.MonsterGame.GamePhase)
 local GameConfig = require(ReplicatedStorage.Source.MonsterGame.GameConfig)
 local HitCause = require(ReplicatedStorage.Source.MonsterGame.HitCause)
+local IronLungRules = require(ReplicatedStorage.Source.MonsterGame.IronLungRules)
+local MutationId = require(ReplicatedStorage.Source.MonsterGame.MutationId)
 local MutationInfo = require(ReplicatedStorage.Source.MonsterGame.MutationInfo)
 local GameString = require(ReplicatedStorage.Source.MonsterGame.GameString)
 local GameTypes = require(ReplicatedStorage.Source.MonsterGame.GameTypes)
@@ -36,6 +38,8 @@ local UISurvivalHud = require(ReplicatedStorage.Source.UI.UILayers.UISurvivalHud
 local UIRunResult = require(ReplicatedStorage.Source.UI.UILayers.UIRunResult)
 
 local localPlayer = Players.LocalPlayer :: Player
+
+local SCREAM_BANNER_SECONDS = 2.5 -- Iron Lung: long enough to connect cause and effect
 
 local MonsterGameClient = {}
 MonsterGameClient._currentPhase = GamePhase.Waiting :: GamePhase.EnumType
@@ -260,13 +264,37 @@ local function updateChamberAnnouncements(snapshot: GameTypes.GameSnapshotType)
 	elseif previous and chamber.relaysPressed > previous.relaysPressed then
 		local progress = string.format(GameString.RelayProgressFormat, chamber.relaysPressed, chamber.relayTotal)
 		UIAnnouncement.showBanner(progress, "", 2.5)
+	elseif previous and chamber.relaysPressed < previous.relaysPressed then
+		-- Relay Hunger drained one back to red: this has to be loud, or players
+		-- walk to an exit that never opens.
+		UIAnnouncement.showBanner(
+			GameString.RelayDrainedBanner,
+			string.format(GameString.RelayDrainedSubtitleFormat, chamber.relaysPressed, chamber.relayTotal),
+			3
+		)
 	end
+end
+
+-- Passive mutations the client renders by itself. Static Hide's light
+-- corruption lives entirely in FlashlightClient, so all the snapshot has to do
+-- is say whether it is bolted on yet.
+local function updatePassiveMutations(snapshot: GameTypes.GameSnapshotType)
+	local isStaticHideInstalled = false
+	for _, installed in snapshot.installedMutations do
+		if installed.mutationId == MutationId.StaticHide then
+			isStaticHideInstalled = true
+			break
+		end
+	end
+	FlashlightClient.setStaticHideActive(isStaticHideInstalled)
 end
 
 local function onSnapshot(snapshot: GameTypes.GameSnapshotType)
 	local previousPhase = MonsterGameClient._currentPhase
 	MonsterGameClient._currentPhase = snapshot.phase
 	MonsterGameClient._latestSnapshot = snapshot
+
+	updatePassiveMutations(snapshot)
 
 	if snapshot.phase ~= previousPhase then
 		onPhaseChanged(snapshot)
@@ -285,6 +313,33 @@ local function onSnapshot(snapshot: GameTypes.GameSnapshotType)
 	elseif snapshot.phase == GamePhase.Result then
 		UIRunResult.displayResult(snapshot)
 	end
+end
+
+-- Iron Lung's scream. The doors are the server's business; the breath is ours:
+-- each client drains its own bar if its character was inside the radius.
+local function onMonsterScream(payload: { [string]: any })
+	local originPosition = payload.originPosition :: Vector3?
+	local radiusStuds = payload.radiusStuds :: number?
+	local drainFraction = payload.drainFraction :: number?
+	if not originPosition or not radiusStuds or not drainFraction then
+		return
+	end
+
+	local character = localPlayer.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if not root or not root:IsA("BasePart") then
+		return
+	end
+	if not IronLungRules.isWithinScream(root.Position, originPosition, radiusStuds) then
+		return
+	end
+
+	StaminaClient.applyScreamDrain(drainFraction)
+	UIAnnouncement.showBanner(
+		GameString.IronLungScreamBanner,
+		GameString.IronLungScreamSubtitle,
+		SCREAM_BANNER_SECONDS
+	)
 end
 
 local function onMutationHit(payload: { [string]: any })
@@ -318,9 +373,16 @@ function MonsterGameClient.start()
 
 	-- Sprint meter: the stamina simulation drives the HUD, the HUD's touch
 	-- button feeds sprint input back in
-	StaminaClient.changed:Connect(function(fraction: any, isSprinting: any, isExhausted: any)
-		UISurvivalHud.setStamina(fraction :: number, isSprinting :: boolean, isExhausted :: boolean)
-	end)
+	StaminaClient.changed:Connect(
+		function(fraction: any, isSprinting: any, isExhausted: any, isSprintLocked: any)
+			UISurvivalHud.setStamina(
+				fraction :: number,
+				isSprinting :: boolean,
+				isExhausted :: boolean,
+				isSprintLocked == true
+			)
+		end
+	)
 	UISurvivalHud.sprintHoldChanged:Connect(function(isHeld: any)
 		StaminaClient.setTouchSprintHeld(isHeld :: boolean)
 	end)
@@ -340,6 +402,7 @@ function MonsterGameClient.start()
 	end, Network.t.table)
 
 	Network.connectEvent(Network.RemoteEvents.MutationHit, onMutationHit, Network.t.table)
+	Network.connectEvent(Network.RemoteEvents.MonsterScream, onMonsterScream, Network.t.table)
 end
 
 return MonsterGameClient

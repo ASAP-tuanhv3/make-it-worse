@@ -23,6 +23,8 @@ local ServerStorage = game:GetService("ServerStorage")
 
 local Network = require(ReplicatedStorage.Source.Network)
 local Signal = require(ReplicatedStorage.Source.Signal)
+local SoundManager = require(ReplicatedStorage.Source.SoundManager)
+local SoundName = require(ReplicatedStorage.Source.SharedConstants.SoundName)
 local GameConfig = require(ReplicatedStorage.Source.MonsterGame.GameConfig)
 local HitCause = require(ReplicatedStorage.Source.MonsterGame.HitCause)
 local computeFlingVelocity = require(ReplicatedStorage.Source.MonsterGame.computeFlingVelocity)
@@ -153,6 +155,14 @@ function PlayerStateServer.applyHit(
 	record.integrity = math.max(0, record.integrity - 1)
 	record.protectionEndsAt = os.clock() + GameConfig.Player.HitProtectionSeconds
 
+	-- Below the two early-outs above, so hits absorbed by protection (or landed
+	-- on an already-captured player) stay silent — the sound means Integrity
+	-- actually moved.
+	local hitRootPart = getHumanoidRootPart(player)
+	if hitRootPart then
+		SoundManager:PlayLocalSound(SoundName.MonsterHit, hitRootPart)
+	end
+
 	Network.fireAllClients(Network.RemoteEvents.MutationHit, {
 		userId = player.UserId,
 		cause = cause,
@@ -231,6 +241,9 @@ function PlayerStateServer._capture(player: Player, cause: HitCause.EnumType)
 		rootPart.AssemblyLinearVelocity = Vector3.zero
 		rootPart.CFrame = jarCFrames[jarIndex]
 		rootPart.Anchored = true
+		-- After the teleport, so the thud reads as landing in the jar rather
+		-- than leaving the chamber floor.
+		SoundManager:PlayLocalSound(SoundName.PlayerCaptured, rootPart)
 	end
 
 	PlayerStateServer._checkAllCaptured()

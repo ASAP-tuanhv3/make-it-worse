@@ -26,6 +26,14 @@
 
 	Input: F on keyboard, ButtonY on gamepad, and the HUD's touch button
 	(MonsterGameClient wires UISurvivalHud.flashlightToggleRequested in).
+
+	Static Hide: while that passive is installed on the monster
+	(MonsterGameClient calls setStaticHideActive), every beam degrades the
+	closer its holder is to the monster — shorter throw, dimmer bulb, and a
+	flicker that becomes a blackout strobe for whoever it is chasing. The curve
+	is pure (StaticHideRules) and the inputs are things every client already
+	has (the rig's world position, the holder's replicated alert attribute), so
+	the whole effect costs no remotes and shows on teammates' beams too.
 --]]
 
 local ContextActionService = game:GetService("ContextActionService")
@@ -37,8 +45,13 @@ local Workspace = game:GetService("Workspace")
 local Connections = require(ReplicatedStorage.Source.Connections)
 local Network = require(ReplicatedStorage.Source.Network)
 local Signal = require(ReplicatedStorage.Source.Signal)
+local SoundManager = require(ReplicatedStorage.Source.SoundManager)
 local Attribute = require(ReplicatedStorage.Source.SharedConstants.Attribute)
+local SoundName = require(ReplicatedStorage.Source.SharedConstants.SoundName)
+local ArenaObjectName = require(ReplicatedStorage.Source.MonsterGame.ArenaObjectName)
 local GameConfig = require(ReplicatedStorage.Source.MonsterGame.GameConfig)
+local MonsterAlertMode = require(ReplicatedStorage.Source.MonsterGame.MonsterAlertMode)
+local StaticHideRules = require(ReplicatedStorage.Source.MonsterGame.StaticHideRules)
 
 local localPlayer = Players.LocalPlayer :: Player
 
@@ -61,6 +74,8 @@ FlashlightClient._rigByPlayer = {} :: { [Player]: Rig }
 FlashlightClient._isLocalOn = GameConfig.Flashlight.StartsOn
 FlashlightClient._connections = Connections.new()
 FlashlightClient._rigFolder = nil :: Folder?
+FlashlightClient._isStaticHideActive = false
+FlashlightClient._monsterRoot = nil :: BasePart?
 
 local function toColor3(rgb: { number }): Color3
 	return Color3.fromRGB(rgb[1], rgb[2], rgb[3])
@@ -78,6 +93,58 @@ local function getRigFolder(): Folder
 	folder.Parent = Workspace
 	FlashlightClient._rigFolder = folder
 	return folder
+end
+
+-- The monster's anchored root, cached until it is torn down. nil before the
+-- rig exists (lobby) — Static Hide simply has nothing to measure against.
+local function getMonsterRoot(): BasePart?
+	local cached = FlashlightClient._monsterRoot
+	if cached and cached.Parent then
+		return cached
+	end
+	FlashlightClient._monsterRoot = nil
+
+	local model = Workspace:FindFirstChild(ArenaObjectName.MonsterModel)
+	if not model then
+		return nil
+	end
+	local root = model:FindFirstChild(ArenaObjectName.MonsterRoot)
+	if root and root:IsA("BasePart") then
+		FlashlightClient._monsterRoot = root
+		return root
+	end
+	return nil
+end
+
+--- Writes one beam state onto a rig; every value is the configured value
+--- scaled, so a clean beam restores the flashlight exactly.
+local function applyBeam(rig: Rig, beam: StaticHideRules.BeamType)
+	local config = GameConfig.Flashlight
+	rig.beam.Range = config.BeamRangeStuds * beam.rangeFraction
+	rig.beam.Brightness = config.BeamBrightness * beam.brightnessFraction
+	rig.spill.Range = config.SpillRangeStuds * beam.rangeFraction
+	rig.spill.Brightness = config.SpillBrightness * beam.brightnessFraction
+end
+
+-- Static Hide's per-frame degradation for one rig. Distance is measured from
+-- the holder rather than the emitter, and the alert attribute is that holder's
+-- own, so the strobe belongs to whoever is being chased.
+local function applyStaticHide(rig: Rig)
+	local monsterRoot = getMonsterRoot()
+	if not monsterRoot then
+		applyBeam(rig, StaticHideRules.getCleanBeam())
+		return
+	end
+
+	local isChaseAlert = rig.character:GetAttribute(Attribute.MonsterAlert) == MonsterAlertMode.Chase
+	applyBeam(
+		rig,
+		StaticHideRules.computeBeam(
+			(monsterRoot.Position - rig.head.Position).Magnitude,
+			isChaseAlert,
+			os.clock()
+		)
+	)
 end
 
 local function setRigEnabled(rig: Rig, isOn: boolean)
@@ -165,7 +232,15 @@ local function buildRig(player: Player, character: Model)
 		end
 	end
 
-	rig.connections:add(character:GetAttributeChangedSignal(Attribute.FlashlightOn):Connect(applyAttribute))
+	rig.connections:add(character:GetAttributeChangedSignal(Attribute.FlashlightOn):Connect(function()
+		applyAttribute()
+		-- Only for other players: the local click is 2D and already fired from
+		-- _setLocalState the moment F was pressed. Wrapped instead of folded
+		-- into applyAttribute so the initial call below stays silent.
+		if player ~= localPlayer then
+			SoundManager:PlayLocalSound(SoundName.FlashlightToggle, rig.head)
+		end
+	end))
 	rig.connections:add(head.Destroying:Connect(function()
 		destroyRig(player)
 	end))
@@ -201,6 +276,28 @@ local function updateRig(player: Player, rig: Rig)
 
 	local origin = rig.head.Position + lookVector * GameConfig.Flashlight.OffsetStuds
 	rig.emitter.CFrame = CFrame.lookAt(origin, origin + lookVector)
+
+	if FlashlightClient._isStaticHideActive then
+		applyStaticHide(rig)
+	end
+end
+
+--[[
+	Turns Static Hide's light corruption on or off for every beam. Called from
+	MonsterGameClient whenever the snapshot's installed mutations change;
+	switching it off restores every rig to the configured beam at once instead
+	of leaving a rig stuck at whatever fraction it was last drawn with.
+]]
+function FlashlightClient.setStaticHideActive(isActive: boolean)
+	if FlashlightClient._isStaticHideActive == isActive then
+		return
+	end
+	FlashlightClient._isStaticHideActive = isActive
+	if not isActive then
+		for _, rig in FlashlightClient._rigByPlayer do
+			applyBeam(rig, StaticHideRules.getCleanBeam())
+		end
+	end
 end
 
 function FlashlightClient._setLocalState(isOn: boolean, shouldTellServer: boolean)
@@ -211,6 +308,7 @@ function FlashlightClient._setLocalState(isOn: boolean, shouldTellServer: boolea
 		return
 	end
 	FlashlightClient._isLocalOn = isOn
+	SoundManager:PlaySFX1(SoundName.FlashlightToggle)
 
 	local rig = FlashlightClient._rigByPlayer[localPlayer]
 	if rig then
@@ -266,6 +364,8 @@ function FlashlightClient.start()
 end
 
 function FlashlightClient.stop()
+	FlashlightClient._isStaticHideActive = false
+	FlashlightClient._monsterRoot = nil
 	ContextActionService:UnbindAction(ACTION_NAME)
 	FlashlightClient._connections:disconnect()
 	for player in FlashlightClient._rigByPlayer do

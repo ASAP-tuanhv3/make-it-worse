@@ -23,6 +23,8 @@ local Workspace = game:GetService("Workspace")
 local ChamberPlanner = require(ReplicatedStorage.Source.MonsterGame.ChamberPlanner)
 local GameConfig = require(ReplicatedStorage.Source.MonsterGame.GameConfig)
 local GameString = require(ReplicatedStorage.Source.MonsterGame.GameString)
+local SoundManager = require(ReplicatedStorage.Source.SoundManager)
+local SoundName = require(ReplicatedStorage.Source.SharedConstants.SoundName)
 
 -- Lobby-matched horror palette (see LobbyBuilder): near-black albedo so the
 -- tonemapper cannot wash rooms back to gray; lamps and neon carry the scene.
@@ -124,6 +126,23 @@ local function rectCenterAndSize(plan: ChamberPlanner.ChamberPlan, rect: Chamber
 	local minCorner = cellCenter(plan, rect.x, rect.y) - Vector3.new(plan.cellStuds / 2, 0, plan.cellStuds / 2)
 	local size = Vector3.new(rect.w * plan.cellStuds, 0, rect.h * plan.cellStuds)
 	return minCorner + size / 2, size
+end
+
+-- Lamp positions for one ceiling slab: fixtures evenly spread along the slab's
+-- long axis, one per LampSpacingStuds, so long corridors read as a chain of
+-- pools instead of a single lit patch. A short slab yields its center.
+local function lampPointsForRect(plan: ChamberPlanner.ChamberPlan, rect: ChamberPlanner.CellRect): { Vector3 }
+	local center, size = rectCenterAndSize(plan, rect)
+	local alongX = size.X >= size.Z
+	local length = if alongX then size.X else size.Z
+	local count = math.max(1, math.floor(length / GameConfig.Lighting.LampSpacingStuds + 0.5))
+	local points: { Vector3 } = {}
+	for index = 1, count do
+		-- Spread the fixtures over the slab's inner span so none sits on a wall.
+		local offset = length * ((index - 0.5) / count - 0.5)
+		table.insert(points, center + (if alongX then Vector3.new(offset, 0, 0) else Vector3.new(0, 0, offset)))
+	end
+	return points
 end
 
 -- Greedy rectangle merge over a boolean cell mask, emitting one rect per box.
@@ -427,10 +446,12 @@ function ChamberBuilder.build(plan: ChamberPlanner.ChamberPlan): ChamberHandles
 				}, folder)
 			end
 		end
-		table.insert(
-			lampLights,
-			addLamp(folder, center + Vector3.new(0, ceilingHeight - 0.7, 0), ceilingHeight - 0.7)
-		)
+		for _, point in lampPointsForRect(plan, room.rect) do
+			table.insert(
+				lampLights,
+				addLamp(folder, point + Vector3.new(0, ceilingHeight - 0.7, 0), ceilingHeight - 0.7)
+			)
+		end
 		for y = room.rect.y, room.rect.y + room.rect.h - 1 do
 			for x = room.rect.x, room.rect.x + room.rect.w - 1 do
 				inRoom[y][x] = true
@@ -455,10 +476,12 @@ function ChamberBuilder.build(plan: ChamberPlanner.ChamberPlan): ChamberHandles
 			color = CEILING_COLOR,
 			material = Enum.Material.Concrete,
 		}, folder)
-		table.insert(
-			lampLights,
-			addLamp(folder, center + Vector3.new(0, wallHeight - 0.7, 0), wallHeight - 0.7)
-		)
+		for _, point in lampPointsForRect(plan, rect) do
+			table.insert(
+				lampLights,
+				addLamp(folder, point + Vector3.new(0, wallHeight - 0.7, 0), wallHeight - 0.7)
+			)
+		end
 	end
 	startLampFlicker(folder, lampLights)
 
@@ -618,12 +641,17 @@ end
 --- Slide a door from its current height to `targetProgress` of the full
 --- travel. Duration is proportional to the distance left, so a jammed door
 --- resumed later still costs `DoorOpenSeconds` of total travel time.
-local function slideDoorTo(door: DoorHandle, targetProgress: number, onArrived: () -> ())
+local function slideDoorTo(
+	door: DoorHandle,
+	targetProgress: number,
+	onArrived: () -> (),
+	secondsOverride: number?
+)
 	local travelStuds = door.part.Size.Y - DOOR_SLIDE_INSET
-	local remaining = targetProgress - door.openProgress
+	local remaining = math.abs(targetProgress - door.openProgress)
 	local tween = TweenService:Create(
 		door.part,
-		TweenInfo.new(GameConfig.Chamber.DoorOpenSeconds * remaining, Enum.EasingStyle.Linear),
+		TweenInfo.new(secondsOverride or GameConfig.Chamber.DoorOpenSeconds * remaining, Enum.EasingStyle.Linear),
 		{ CFrame = door.closedCFrame + Vector3.new(0, travelStuds * targetProgress, 0) }
 	)
 	tween.Completed:Once(function(playbackState: Enum.PlaybackState)
@@ -648,6 +676,9 @@ function ChamberBuilder.openDoor(door: DoorHandle, force: boolean?)
 	end
 	door.isSliding = true
 	door.prompt.Enabled = false
+	-- Sits after the early-out above, so a jammed door re-opened later sounds
+	-- once per actual slide rather than once per prompt press.
+	SoundManager:PlayLocalSound(SoundName.DoorOpen, door.part)
 
 	local chamber = GameConfig.Chamber
 	local targetProgress = 1
@@ -660,7 +691,10 @@ function ChamberBuilder.openDoor(door: DoorHandle, force: boolean?)
 		if door.openProgress >= 1 then
 			door.isOpen = true
 			door.part.CanCollide = false
-			door.prompt:Destroy()
+			-- Disabled rather than destroyed: Iron Lung can slam this door shut
+			-- again later, and the prompt (and ChamberServer's connection to it)
+			-- has to survive for the door to be re-openable.
+			door.prompt.Enabled = false
 			return
 		end
 		-- Jammed: the doorway is still blocked, so hand the prompt back.
@@ -670,23 +704,96 @@ function ChamberBuilder.openDoor(door: DoorHandle, force: boolean?)
 	end)
 end
 
---- Turn a relay green. Rules (once-only, counting) live in ChamberServer.
+--[[
+	Slam a door shut in DoorSlamSeconds (Iron Lung's scream). The reverse of
+	openDoor: the door drops back to its closed CFrame, becomes solid again on
+	arrival — never while it is travelling, so it cannot shove a player who
+	steps under it — and hands its prompt back so it can be opened again.
+
+	Returns true when a slam actually started (an already-closed or currently
+	sliding door is left alone).
+]]
+function ChamberBuilder.slamDoor(door: DoorHandle): boolean
+	if door.isSliding or door.openProgress <= 0 then
+		return false
+	end
+
+	door.isSliding = true
+	door.isOpen = false
+	door.prompt.Enabled = false
+	SoundManager:PlayLocalSound(SoundName.DoorOpen, door.part)
+
+	slideDoorTo(door, 0, function()
+		door.part.CanCollide = true
+		door.prompt.ActionText = GameString.ChamberDoorPromptAction
+		door.prompt.ObjectText = GameString.ChamberDoorPromptObject
+		door.prompt.Enabled = true
+	end, GameConfig.IronLung.DoorSlamSeconds)
+
+	return true
+end
+
+--- Turn a relay green. Rules (counting) live in ChamberServer.
 function ChamberBuilder.markRelayPressed(relay: RelayHandle)
 	if relay.isPressed then
 		return
 	end
 	relay.isPressed = true
-	relay.prompt:Destroy()
-	relay.highlight:Destroy() -- only unpressed relays keep the way-finding glow
+	SoundManager:PlayLocalSound(SoundName.RelayPress, relay.button)
+	-- Disabled rather than destroyed: Relay Hunger can drain this relay back to
+	-- red, and both the prompt and ChamberServer's connection to it have to
+	-- survive for the group to be able to press it a second time.
+	relay.prompt.Enabled = false
+	relay.highlight.Enabled = false -- only unpressed relays keep the way-finding glow
 	relay.button.Color = RELAY_ON_COLOR
 	relay.light.Color = RELAY_ON_COLOR
 	relay.light.Brightness = 2
+end
+
+--[[
+	Turn a relay back to red (Relay Hunger). The exact reverse of
+	markRelayPressed: the prompt and way-finding glow come back, so the relay is
+	pressable again. Counting lives in ChamberServer.
+
+	Returns true when a relay actually flipped.
+]]
+function ChamberBuilder.unpressRelay(relay: RelayHandle): boolean
+	if not relay.isPressed then
+		return false
+	end
+	relay.isPressed = false
+	SoundManager:PlayLocalSound(SoundName.RelayPress, relay.button)
+	relay.prompt.Enabled = true
+	relay.highlight.Enabled = true
+	relay.button.Color = RELAY_OFF_COLOR
+	relay.light.Color = RELAY_OFF_COLOR
+	relay.light.Brightness = 1.2
+	return true
+end
+
+--[[
+	Relay Hunger's warning tell: while the monster is working on a pressed relay
+	its light goes amber. Amber means still savable — get line of sight on the
+	monster and the drain resets. Restores the green press state when it stops.
+]]
+function ChamberBuilder.setRelayDraining(relay: RelayHandle, isDraining: boolean)
+	if not relay.isPressed then
+		return
+	end
+	local warning = GameConfig.RelayHunger.WarningLightRGB
+	local color = if isDraining
+		then Color3.fromRGB(warning[1], warning[2], warning[3])
+		else RELAY_ON_COLOR
+	relay.button.Color = color
+	relay.light.Color = color
+	relay.light.Brightness = if isDraining then 3 else 2
 end
 
 --- Flip the status light green, mark the exit through walls, and slide the
 --- exit door open.
 function ChamberBuilder.openExitDoor()
 	local handles = assert(ChamberBuilder._handles, "Chamber is not built")
+	SoundManager:PlayLocalSound(SoundName.DoorOpen, handles.exitDoor)
 	handles.exitLightPart.Color = EXIT_UNLOCKED_LIGHT_COLOR
 	handles.exitLight.Color = EXIT_UNLOCKED_LIGHT_COLOR
 	handles.exitLight.Brightness = 2.4

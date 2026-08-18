@@ -79,19 +79,29 @@ stalks these halls.
 ## 4. Formulas
 
 **Grid.** All geometry snaps to a grid of `g = 4` studs. The footprint is
-`F = 240` studs square → a `60 × 60` cell grid.
+`F = 300` studs square → a `75 × 75` cell grid.
 
 **BSP splitting.** Split recursively; a node of size `w × h` (cells) splits on
 its longer axis at a uniform-random position leaving both children
-`≥ Lmin = 12` cells (48 studs). Stop splitting when a node is
-`≤ Lmax = 20` cells (80 studs) on both axes, or when splitting would violate
-`Lmin`. Expected leaf count with these bounds: 12–16.
+`≥ Lmin = 15` cells (60 studs). Stop splitting when a node is
+`≤ Lmax = 24` cells (96 studs) on both axes, or when splitting would violate
+`Lmin`. Expected leaf count with these bounds: 13–17 (measured mean 15.0 over
+30 seeds).
 
 **Rooms.** Each leaf of size `w × h` cells contains one room inset randomly:
-room width `rw = w − wallCells − shrinkW`, where `shrinkW ~ U{0 .. floor(w/4)}`
-(same for height), with `rw ≥ 8` cells (32 studs) enforced. The two largest
-leaves become **halls**: no shrink, ceiling height `HallHeight = 24` studs
-instead of `WallHeight = 14` studs.
+room width `rw = w − 2·P − shrinkW`, where the **room padding**
+`P = 3` cells (12 studs) is solid wall on every side and
+`shrinkW ~ U{0 .. floor(w/6)}` (same for height), with `rw ≥ 8` cells
+(32 studs) enforced. The two largest leaves become **halls**: no shrink,
+ceiling height `HallHeight = 24` studs instead of `WallHeight = 14` studs.
+
+**Corridor length.** Padding is what makes a corridor a corridor. Two rooms in
+neighbouring leaves are each pulled `P` cells back from the seam they share, so
+the gutter between them — the space every link is carved through — is
+`2·P = 6` cells (24 studs) at minimum, never the single wall cell that would
+make the layout read as abutting rooms. Longer runs come free where a corridor
+crosses several gutters in line: measured longest straight run per chamber is
+32 studs worst case, ~52 studs median, up to 204 studs.
 
 **Corridors.** For every internal BSP node, carve one corridor of width
 `c = 2` cells (8 studs) across the split seam at a uniform-random position
@@ -163,9 +173,15 @@ minutes with exploration, matching the medium-scale target.
   and exit-unlocked announcements.
 - **GameConfig / GameString** (existing): all tuning values and player-facing
   text live there.
-- **Future dependents:** monster-in-chamber stalking (v2), chamber chaining
-  1→2→3 (v2), lock/key doors (backlog). Those documents must reference this
-  system.
+- **monster-mutations.md** (dependent): two mutations reach into this system.
+  Relay Hunger drains a pressed relay back to red (`ChamberBuilder.unpressRelay`,
+  tally owned by `ChamberServer`), which is why `markRelayPressed` disables its
+  prompt and highlight instead of destroying them. Iron Lung slams open doors
+  shut (`ChamberBuilder.slamDoor`), which is why `openDoor` does the same with
+  its prompt. Anything here that assumed "pressed and open are one-way" must stay
+  reversible.
+- **Future dependents:** lock/key doors (backlog). Those documents must reference
+  this system.
 
 ## 7. Tuning Knobs
 
@@ -174,10 +190,12 @@ All in `GameConfig.Chamber`. Safe ranges preserve generation validity.
 | Knob | Default | Safe range | Affects |
 |---|---|---|---|
 | `ChamberCount` | 3 | 1–5 | Chambers chained per run / run length |
-| `FootprintStuds` | 240 | 160–400 | Overall size / clear time |
+| `FootprintStuds` | 300 | 160–400 | Overall size / clear time |
 | `CellStuds` | 4 | 4 (fixed) | Grid resolution |
-| `LeafMinCells` | 12 | 10–16 | Smallest room scale |
-| `LeafMaxCells` | 20 | 16–30 | Largest room scale / room count |
+| `LeafMinCells` | 15 | 10–20 | Smallest room scale |
+| `LeafMaxCells` | 24 | 16–30 | Largest room scale / room count |
+| `MinRoomCells` | 8 | 6–10 | Room floor (`LeafMinCells − 2·RoomPaddingCells` must stay above it) |
+| `RoomPaddingCells` | 3 | 1–3 | **Corridor length** (`2×` this) vs room size |
 | `CorridorCells` | 2 | 2–3 | Corridor width (8–12 studs) |
 | `ExtraLoopConnections` | 3 | 0–5 | Map loopiness vs maze-ness |
 | `HallCount` | 2 | 0–3 | Open halls per chamber |
@@ -204,18 +222,25 @@ Automated (TestEZ, blocking — `tests/unit/monstergame/`):
 5. Exit room's BFS distance from entrance is the maximum over all rooms.
 6. No two rooms overlap; all rooms and corridors lie inside the footprint.
 7. Leaf/room count falls within the expected band (≥ 10 rooms) for 20 seeds.
+8. Every pair of rooms is separated by at least `2 · RoomPaddingCells` cells,
+   for 20 seeds — the invariant that guarantees corridor length.
+9. Every plan contains at least one straight corridor run (walkable, outside
+   every room) of `≥ 2 · RoomPaddingCells` cells, for 20 seeds.
 
 Manual (Studio playtest):
 
-8. From lobby ready-up, players teleport into the chamber entrance; doors
-   open via prompt; all 5 relays can be found and pressed; `RELAYS n/5`
-   announcements appear; exit unlocks and opens on the 5th press; walking
-   through the exit returns everyone to the lobby.
-9. Two consecutive runs produce visibly different chambers.
-10. Opening a door takes ~6 s from trigger to fully open, and the doorway is
+10. From lobby ready-up, players teleport into the chamber entrance; doors
+    open via prompt; all 5 relays can be found and pressed; `RELAYS n/5`
+    announcements appear; exit unlocks and opens on the 5th press; walking
+    through the exit returns everyone to the lobby.
+11. Two consecutive runs produce visibly different chambers.
+12. Opening a door takes ~6 s from trigger to fully open, and the doorway is
     impassable for the whole slide.
-11. Over ~50 first opens, roughly 1 in 5 doors jams partway; a jammed door
+13. Over ~50 first opens, roughly 1 in 5 doors jams partway; a jammed door
     stays blocking, shows the "FORCE" prompt, and a second trigger always
     opens it fully. No door jams twice.
-12. A closed door fully blocks sight and movement; ceilings enclose the
+14. A closed door fully blocks sight and movement; ceilings enclose the
     chamber (no seeing over walls).
+15. Corridors read as corridors: walking one takes several seconds, the walls
+    are close enough to feel like a passage, and its ceiling lamps form a chain
+    of pools rather than one lit patch with darkness at both ends.

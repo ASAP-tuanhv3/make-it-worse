@@ -2,6 +2,8 @@
 -- Unit tests for the monster's perception and alert state machine: what it
 -- can sense (cone, range, line of sight, close-range awareness) and how it
 -- moves between patrolling, chasing, and investigating a lost target.
+-- Also covers the per-senser config used by the Third Eye mutation, whose
+-- detached eye reuses this same geometry with wider, shorter sight.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local GameConfig = require(ReplicatedStorage:WaitForChild("Source").MonsterGame.GameConfig)
@@ -81,6 +83,47 @@ return function()
 
             -- Act / Assert
             expect(MonsterSenses.canSense(ORIGIN, FACING_NORTH, target, SIGHTED)).to.equal(false)
+        end)
+    end)
+
+    describe("MonsterSenses.canSense with a Third Eye sense config", function()
+        it("test_cansense_third_eye_uses_its_own_shorter_range", function()
+            -- Arrange: dead ahead, past the eye's range but inside the body's
+            local target = pointOffFacing(GameConfig.ThirdEye.SightRangeStuds + 5, 0)
+
+            -- Act
+            local bodySensed = MonsterSenses.canSense(ORIGIN, FACING_NORTH, target, SIGHTED)
+            local eyeSensed = MonsterSenses.canSense(ORIGIN, FACING_NORTH, target, SIGHTED, GameConfig.ThirdEye)
+
+            -- Assert: the eye is outranged where the body is not
+            expect(bodySensed).to.equal(true)
+            expect(eyeSensed).to.equal(false)
+        end)
+
+        it("test_cansense_third_eye_uses_its_own_wider_cone", function()
+            -- Arrange: off to the side, inside the eye's cone but outside the
+            -- body's, and within both sight ranges
+            local sideAngle = GameConfig.Monster.SightConeDegrees / 2
+                + (GameConfig.ThirdEye.SightConeDegrees / 2 - GameConfig.Monster.SightConeDegrees / 2) / 2
+            local distance = GameConfig.ThirdEye.SightRangeStuds / 2
+            local target = pointOffFacing(distance, sideAngle)
+
+            -- Act
+            local bodySensed = MonsterSenses.canSense(ORIGIN, FACING_NORTH, target, SIGHTED)
+            local eyeSensed = MonsterSenses.canSense(ORIGIN, FACING_NORTH, target, SIGHTED, GameConfig.ThirdEye)
+
+            -- Assert: the eye catches a flank the body misses
+            expect(bodySensed).to.equal(false)
+            expect(eyeSensed).to.equal(true)
+        end)
+
+        it("test_cansense_third_eye_still_needs_line_of_sight", function()
+            -- Arrange: right next to it, but behind a wall
+            local target = pointOffFacing(2, 0)
+
+            -- Act / Assert: walls hide you from the eye exactly as from the body
+            expect(MonsterSenses.canSense(ORIGIN, FACING_NORTH, target, BLOCKED, GameConfig.ThirdEye))
+                .to.equal(false)
         end)
     end)
 

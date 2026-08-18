@@ -8,6 +8,13 @@
 	  - Laser Eye  -> giant third eye on the HEAD
 	  - Rocket Legs -> two huge boosters on the LEGS
 	  - Bomb Belly -> warning-striped bomb hatch on the TORSO
+	  - Tar Glands -> two swelling sacs low on the TORSO flanks
+	  - Iron Lung -> split ribcage with a lit throat sac on the CHEST/NECK
+	  - Overclocked Legs -> piston shins plus two venting stacks on the BACK
+	  - Static Hide -> light-drinking spine plates over the TORSO and HEAD
+	  - Relay Hunger -> a feeding claw and lit intake maw on the TORSO
+	  - Third Eye -> an empty socket and stalk on the HEAD; the eye itself is a
+	    separate rig (ThirdEyeRig) that detaches when the hunt begins
 
 	The monster is a welded assembly around an anchored, invisible root part.
 	All movement is server-side CFrame tweens between authored positions —
@@ -38,6 +45,21 @@ local FLAME_COLOR = Color3.fromRGB(255, 190, 60)
 local HATCH_COLOR = Color3.fromRGB(70, 70, 80)
 local HATCH_STRIPE_COLOR = Color3.fromRGB(255, 210, 60)
 local BOMB_COLOR = Color3.fromRGB(255, 90, 90)
+local TAR_SAC_COLOR = Color3.fromRGB(34, 32, 40)
+local TAR_SAC_SWOLLEN_COLOR = Color3.fromRGB(70, 66, 84)
+local RIB_COLOR = Color3.fromRGB(226, 220, 206)
+local THROAT_SAC_COLOR = Color3.fromRGB(120, 48, 40)
+local THROAT_SAC_FLARE_COLOR = Color3.fromRGB(255, 150, 90)
+local PISTON_COLOR = Color3.fromRGB(80, 86, 96)
+local PISTON_GLOW_COLOR = Color3.fromRGB(120, 240, 200)
+local VENT_STACK_COLOR = Color3.fromRGB(58, 62, 70)
+local VENT_STEAM_COLOR = Color3.fromRGB(226, 255, 246)
+local STATIC_PLATE_COLOR = Color3.fromRGB(24, 25, 30)
+local STATIC_SPINE_COLOR = Color3.fromRGB(38, 40, 48)
+local CLAW_COLOR = Color3.fromRGB(206, 198, 180)
+local INTAKE_COLOR = Color3.fromRGB(255, 176, 48)
+local SOCKET_COLOR = Color3.fromRGB(48, 30, 62)
+local STALK_COLOR = Color3.fromRGB(96, 62, 130)
 
 local MonsterRig = {}
 MonsterRig._model = nil :: Model?
@@ -50,6 +72,11 @@ MonsterRig._laserLight = nil :: PointLight?
 MonsterRig._rocketFlames = {} :: { Part }
 MonsterRig._hatchDoor = nil :: Part?
 MonsterRig._hatchBomb = nil :: Part?
+MonsterRig._tarSacs = {} :: { Part }
+MonsterRig._throatSac = nil :: Part?
+MonsterRig._throatLight = nil :: PointLight?
+MonsterRig._ventSteam = {} :: { Part }
+MonsterRig._pistonGlows = {} :: { Part }
 MonsterRig._mutationParts = {} :: { [string]: { Instance } }
 MonsterRig._installedIds = {} :: { MutationId.EnumType }
 
@@ -336,6 +363,193 @@ function MonsterRig.attachMutation(mutationId: MutationId.EnumType)
 		table.insert(newParts, hatchFrame)
 		table.insert(newParts, bomb)
 		table.insert(newParts, hatchDoor)
+	elseif mutationId == MutationId.TarGlands then
+		-- Low, heavy sacs: the silhouette says "this thing carries something
+		-- it can put on the floor", and they visibly swell before a spit.
+		MonsterRig._tarSacs = {}
+		for _, sideX in { -3.4, 3.4 } do
+			local sac = createMonsterPart({
+				name = "TarSac",
+				size = Vector3.new(3.2, 3.2, 3.2),
+				offset = CFrame.new(sideX, 3.2, -0.6),
+				color = TAR_SAC_COLOR,
+				material = Enum.Material.Glass,
+				shape = Enum.PartType.Ball,
+			})
+			local nozzle = createMonsterPart({
+				name = "TarNozzle",
+				size = Vector3.new(1, 1.6, 1),
+				offset = CFrame.new(sideX, 1.4, -1.4),
+				color = TAR_SAC_COLOR,
+				material = Enum.Material.Metal,
+			})
+			table.insert(MonsterRig._tarSacs, sac)
+			table.insert(newParts, sac)
+			table.insert(newParts, nozzle)
+		end
+	elseif mutationId == MutationId.IronLung then
+		-- A ribcage cracked open around a throat sac that lights when it
+		-- screams: the tell is on the chest, where a fleeing player still sees
+		-- it over their shoulder.
+		local throatSac = createMonsterPart({
+			name = "IronLungThroatSac",
+			size = Vector3.new(3.4, 3.4, 3.4),
+			offset = CFrame.new(0, 8.6, -2.2),
+			color = THROAT_SAC_COLOR,
+			material = Enum.Material.Neon,
+			shape = Enum.PartType.Ball,
+		})
+		local throatLight = Instance.new("PointLight")
+		throatLight.Color = THROAT_SAC_FLARE_COLOR
+		throatLight.Range = 0
+		throatLight.Brightness = 3
+		throatLight.Parent = throatSac
+		MonsterRig._throatSac = throatSac
+		MonsterRig._throatLight = throatLight
+		table.insert(newParts, throatSac)
+
+		for ribIndex, ribY in { 7.2, 5.6, 4 } do
+			for _, sideX in { -1, 1 } do
+				local rib = createMonsterPart({
+					name = string.format("IronLungRib%d", ribIndex),
+					size = Vector3.new(3.4, 0.7, 1),
+					offset = CFrame.new(sideX * (1.8 + ribIndex * 0.25), ribY, -2.4),
+					color = RIB_COLOR,
+					material = Enum.Material.Slate,
+				})
+				table.insert(newParts, rib)
+			end
+		end
+	elseif mutationId == MutationId.OverclockedLegs then
+		-- Piston shins read as "this thing sprints"; the two stacks behind the
+		-- shoulders are where the vent tell fires from, so the silhouette
+		-- explains both halves of the mutation from across a room.
+		MonsterRig._ventSteam = {}
+		MonsterRig._pistonGlows = {}
+		for _, sideX in { -2.6, 2.6 } do
+			local piston = createMonsterPart({
+				name = "OverclockPiston",
+				size = Vector3.new(1.8, 5.2, 1.8),
+				offset = CFrame.new(sideX, 2.6, 0.9),
+				color = PISTON_COLOR,
+				material = Enum.Material.Metal,
+			})
+			local glow = createMonsterPart({
+				name = "OverclockPistonGlow",
+				size = Vector3.new(2, 0.8, 2),
+				offset = CFrame.new(sideX, 3.4, 0.9),
+				color = PISTON_GLOW_COLOR,
+				material = Enum.Material.Neon,
+			})
+			local stack = createMonsterPart({
+				name = "OverclockVentStack",
+				size = Vector3.new(1.5, 4.4, 1.5),
+				offset = CFrame.new(sideX * 0.62, 9.4, 2.6),
+				color = VENT_STACK_COLOR,
+				material = Enum.Material.Metal,
+			})
+			local steam = createMonsterPart({
+				name = "OverclockVentSteam",
+				size = Vector3.new(
+					GameConfig.OverclockedLegs.VentSteamStuds,
+					GameConfig.OverclockedLegs.VentSteamStuds,
+					GameConfig.OverclockedLegs.VentSteamStuds
+				),
+				offset = CFrame.new(sideX * 0.62, 12.4, 2.6),
+				color = VENT_STEAM_COLOR,
+				material = Enum.Material.Neon,
+				shape = Enum.PartType.Ball,
+				transparency = 1, -- shown only while venting
+			})
+			table.insert(MonsterRig._pistonGlows, glow)
+			table.insert(MonsterRig._ventSteam, steam)
+			table.insert(newParts, piston)
+			table.insert(newParts, glow)
+			table.insert(newParts, stack)
+			table.insert(newParts, steam)
+		end
+	elseif mutationId == MutationId.StaticHide then
+		-- Matte, near-black plates: the point is that light lands on them and
+		-- nothing comes back, so the monster reads as a hole in your beam.
+		local chestPlate = createMonsterPart({
+			name = "StaticHideChestPlate",
+			size = Vector3.new(6.6, 5.4, 0.8),
+			offset = CFrame.new(0, 5.2, -2.6),
+			color = STATIC_PLATE_COLOR,
+			material = Enum.Material.Slate,
+		})
+		local hood = createMonsterPart({
+			name = "StaticHideHood",
+			size = Vector3.new(5.2, 1.2, 4.4),
+			offset = CFrame.new(0, 13.6, 0.4),
+			color = STATIC_PLATE_COLOR,
+			material = Enum.Material.Slate,
+		})
+		table.insert(newParts, chestPlate)
+		table.insert(newParts, hood)
+		for spineIndex, spineY in { 11.4, 9.2, 7 } do
+			local spine = createMonsterPart({
+				name = string.format("StaticHideSpine%d", spineIndex),
+				size = Vector3.new(3.6 - spineIndex * 0.4, 0.7, 2.2),
+				offset = CFrame.new(0, spineY, 2.4),
+				color = STATIC_SPINE_COLOR,
+				material = Enum.Material.Slate,
+			})
+			table.insert(newParts, spine)
+		end
+	elseif mutationId == MutationId.RelayHunger then
+		-- A long claw and a lit intake: the silhouette has to say "this thing
+		-- eats the things you press", or losing a relay reads as a bug.
+		local arm = createMonsterPart({
+			name = "RelayHungerArm",
+			size = Vector3.new(1.2, 1.2, 5.4),
+			offset = CFrame.new(3.9, 6.4, -2.4),
+			color = HATCH_COLOR,
+			material = Enum.Material.Metal,
+		})
+		table.insert(newParts, arm)
+		for _, clawZ in { -4.6, -5.2 } do
+			for _, clawY in { 5.6, 7.2 } do
+				local claw = createMonsterPart({
+					name = "RelayHungerClaw",
+					size = Vector3.new(0.5, 1.8, 0.5),
+					offset = CFrame.new(3.9, clawY, clawZ) * CFrame.Angles(math.rad(28), 0, 0),
+					color = CLAW_COLOR,
+					material = Enum.Material.Metal,
+				})
+				table.insert(newParts, claw)
+			end
+		end
+		local intake = createMonsterPart({
+			name = "RelayHungerIntake",
+			size = Vector3.new(2.4, 2.4, 0.6),
+			offset = CFrame.new(-2.2, 6.4, -2.7),
+			color = INTAKE_COLOR,
+			material = Enum.Material.Neon,
+		})
+		table.insert(newParts, intake)
+	elseif mutationId == MutationId.ThirdEye then
+		-- The socket is EMPTY on purpose: the eye that belongs in it is a
+		-- separate rig that flies off on its own (ThirdEyeRig), and the hole is
+		-- what tells players it is out there somewhere.
+		local socket = createMonsterPart({
+			name = "ThirdEyeSocket",
+			size = Vector3.new(3.4, 3.4, 3.4),
+			offset = CFrame.new(0, 12.6, -0.6),
+			color = SOCKET_COLOR,
+			shape = Enum.PartType.Ball,
+		})
+		table.insert(newParts, socket)
+		for stalkIndex, stalkX in { -1, 0, 1 } do
+			local stalk = createMonsterPart({
+				name = string.format("ThirdEyeStalk%d", stalkIndex),
+				size = Vector3.new(0.35, 2.4, 0.35),
+				offset = CFrame.new(stalkX * 0.9, 14, -0.6) * CFrame.Angles(0, 0, math.rad(stalkX * 14)),
+				color = STALK_COLOR,
+				material = Enum.Material.Neon,
+			})
+			table.insert(newParts, stalk)
+		end
 	end
 
 	MonsterRig._mutationParts[mutationId] = newParts
@@ -358,6 +572,29 @@ function MonsterRig.playPreviewAsync(mutationId: MutationId.EnumType)
 		MonsterRig.setHatchOpen(true)
 		task.wait(0.9)
 		MonsterRig.setHatchOpen(false)
+	elseif mutationId == MutationId.TarGlands then
+		MonsterRig.setTarGlandsSwollen(true)
+		task.wait(0.8)
+		MonsterRig.setTarGlandsSwollen(false)
+	elseif mutationId == MutationId.IronLung then
+		MonsterRig.setLungFlare(true)
+		task.wait(0.8)
+		MonsterRig.setLungFlare(false)
+	elseif mutationId == MutationId.OverclockedLegs then
+		MonsterRig.setVenting(true)
+		task.wait(0.9)
+		MonsterRig.setVenting(false)
+	elseif
+		mutationId == MutationId.StaticHide
+		or mutationId == MutationId.RelayHunger
+		or mutationId == MutationId.ThirdEye
+	then
+		-- Nothing to fire: the new parts are the whole tell, and the Third Eye
+		-- only detaches once the hunt starts. A crouch-and-rise beat still gives
+		-- the assembly callout something to land on.
+		MonsterRig.setCrouch(true)
+		task.wait(0.6)
+		MonsterRig.setCrouch(false)
 	end
 end
 
@@ -375,6 +612,37 @@ end
 function MonsterRig.setRocketFlames(isEnabled: boolean)
 	for _, flame in MonsterRig._rocketFlames do
 		flame.Transparency = if isEnabled then 0.1 else 1
+	end
+end
+
+--- Tar Glands' tell: the sacs swell and lighten just before a spit lands.
+function MonsterRig.setTarGlandsSwollen(isSwollen: boolean)
+	for _, sac in MonsterRig._tarSacs do
+		sac.Color = if isSwollen then TAR_SAC_SWOLLEN_COLOR else TAR_SAC_COLOR
+		sac.Size = if isSwollen then Vector3.new(4, 4, 4) else Vector3.new(3.2, 3.2, 3.2)
+	end
+end
+
+--- Iron Lung's tell: the throat sac lights the chest while the scream carries.
+function MonsterRig.setLungFlare(isFlaring: boolean)
+	local sac = MonsterRig._throatSac
+	local light = MonsterRig._throatLight
+	if not sac or not light then
+		return
+	end
+
+	sac.Color = if isFlaring then THROAT_SAC_FLARE_COLOR else THROAT_SAC_COLOR
+	light.Range = if isFlaring then 30 else 0
+end
+
+--- Overclocked Legs' vent tell: steam at both stacks while it stands and cools.
+function MonsterRig.setVenting(isVenting: boolean)
+	for _, steam in MonsterRig._ventSteam do
+		steam.Transparency = if isVenting then 0.25 else 1
+	end
+	for _, glow in MonsterRig._pistonGlows do
+		-- Dark while venting, lit while it still has sprint left in it.
+		glow.Color = if isVenting then PISTON_COLOR else PISTON_GLOW_COLOR
 	end
 end
 
@@ -463,6 +731,11 @@ function MonsterRig.reset(homeCFrame: CFrame)
 	MonsterRig._rocketFlames = {}
 	MonsterRig._hatchDoor = nil
 	MonsterRig._hatchBomb = nil
+	MonsterRig._tarSacs = {}
+	MonsterRig._throatSac = nil
+	MonsterRig._throatLight = nil
+	MonsterRig._ventSteam = {}
+	MonsterRig._pistonGlows = {}
 
 	MonsterRig.getRootPart().CFrame = homeCFrame
 end

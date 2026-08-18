@@ -23,6 +23,7 @@ local ChamberPlanner = require(ReplicatedStorage.Source.MonsterGame.ChamberPlann
 local GameTypes = require(ReplicatedStorage.Source.MonsterGame.GameTypes)
 local Signal = require(ReplicatedStorage.Source.Signal)
 local ChamberBuilder = require(ServerStorage.Source.MonsterGame.ChamberBuilder)
+local ChamberMonsterServer = require(ServerStorage.Source.MonsterGame.ChamberMonsterServer)
 
 local CLEARED_BEAT_SECONDS = 3 -- hold the "CHAMBER CLEARED" moment before returning to the lobby
 local POLL_SECONDS = 0.25
@@ -33,6 +34,9 @@ ChamberServer._state = nil :: GameTypes.ChamberStateType?
 ChamberServer._plan = nil :: ChamberPlanner.ChamberPlan?
 ChamberServer._handles = nil :: ChamberBuilder.ChamberHandles?
 ChamberServer._connections = {} :: { RBXScriptConnection }
+-- Relay Hunger's drain signal is a Signal, not an RBXScriptConnection, so it is
+-- held (and disconnected) separately from the instance connections above.
+ChamberServer._relayDrainedConnection = nil :: any
 
 local function fireStateChanged()
 	ChamberServer.stateChanged:Fire()
@@ -130,6 +134,20 @@ function ChamberServer.prepare(seed: number, chamberIndex: number, chamberTotal:
 		)
 	end
 
+	-- Relay Hunger: the monster decides when a relay has been drained; the tally
+	-- and the un-press live here, so progress can never desync from the lights.
+	ChamberServer._relayDrainedConnection = ChamberMonsterServer.relayDrained:Connect(function(relay: any)
+		local state = ChamberServer._state
+		if not state or state.cleared or state.exitUnlocked then
+			return
+		end
+		if not ChamberBuilder.unpressRelay(relay) then
+			return
+		end
+		state.relaysPressed = math.max(0, state.relaysPressed - 1)
+		fireStateChanged()
+	end)
+
 	table.insert(
 		ChamberServer._connections,
 		handles.exitTrigger.Touched:Connect(function(hit: BasePart)
@@ -173,6 +191,11 @@ function ChamberServer.cleanup()
 		connection:Disconnect()
 	end
 	table.clear(ChamberServer._connections)
+	local relayDrainedConnection = ChamberServer._relayDrainedConnection
+	if relayDrainedConnection then
+		relayDrainedConnection:Disconnect()
+		ChamberServer._relayDrainedConnection = nil
+	end
 	ChamberServer._plan = nil
 	ChamberServer._handles = nil
 	ChamberServer._state = nil

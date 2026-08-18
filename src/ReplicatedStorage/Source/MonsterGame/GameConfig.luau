@@ -73,11 +73,17 @@ local GameConfig = {
 		-- Procedural RE2-style chamber (design/gdd/procedural-chamber.md, ADR-003).
 		ChamberCount = 3, -- chambers chained per run (fresh layout each); safe 1–5
 		EntryBeatSeconds = 1.5, -- beat after teleporting in, before the vote opens; safe 1–3
-		FootprintStuds = 240, -- square chamber footprint; safe 160–400
+		FootprintStuds = 300, -- square chamber footprint; safe 160–400
 		CellStuds = 4, -- grid resolution; all geometry snaps to this
-		LeafMinCells = 12, -- BSP leaf lower bound (48 studs); safe 10–16
-		LeafMaxCells = 20, -- BSP leaf upper bound (80 studs); safe 16–30
+		LeafMinCells = 15, -- BSP leaf lower bound (60 studs); safe 10–20
+		LeafMaxCells = 24, -- BSP leaf upper bound (96 studs); safe 16–30
 		MinRoomCells = 8, -- smallest room dimension (32 studs)
+		-- Solid gutter kept between a room and its BSP leaf border. Two rooms in
+		-- neighboring leaves are therefore 2x this apart, which is exactly the
+		-- length of the corridor that links them: 3 cells = 24 studs of hallway.
+		-- Raising it lengthens every corridor and shrinks every room (leaves are
+		-- fixed), so keep LeafMinCells - 2 * this above MinRoomCells.
+		RoomPaddingCells = 3, -- safe 1–3 at LeafMinCells 15
 		CorridorCells = 2, -- corridor width in cells (8 studs); safe 2–3
 		ExtraLoopConnections = 3, -- extra corridors beyond the spanning tree; safe 0–5
 		HallCount = 2, -- largest rooms promoted to tall open halls; safe 0–3
@@ -112,6 +118,10 @@ local GameConfig = {
 		LampBrightness = 0.4, -- chamber lamp intensity; safe 0.25–0.8
 		LampAngleDegrees = 56, -- cone width in degrees; narrower = tighter pool; safe 35–90
 		LampFloorReachStuds = 12, -- cone reach past the floor (range = lamp height + this); safe 6–20
+		-- Ceiling slabs longer than this get more than one fixture, evenly spread
+		-- along their long axis, so a 60-stud corridor is a chain of pools rather
+		-- than one lit patch with black at both ends. Lower = brighter, denser.
+		LampSpacingStuds = 28, -- safe 20–48
 		MonsterGlowRGB = { 255, 60, 60 }, -- dim red aura: you see its light before it
 		MonsterGlowRange = 26, -- safe 16–40
 		MonsterGlowBrightness = 1.2, -- safe 0.6–2.5
@@ -183,6 +193,9 @@ local GameConfig = {
 		DashMinRangeStuds = 20, -- minimum clear line before dashing; safe 12–40
 		DashCooldownSeconds = 8, -- safe 6–14
 		BombIntervalSeconds = 6, -- bomb drop cadence while hunting; safe 4–12
+		TarRangeStuds = 40, -- how far it will spit tar down a clear line; safe 24–60
+		TarIntervalSeconds = 7, -- tar drop cadence while hunting; safe 5–14
+		ScreamCooldownSeconds = 12, -- Iron Lung: shortest gap between screams, so chase yo-yo cannot spam it; safe 8–20
 	},
 
 	Arena = {
@@ -218,6 +231,92 @@ local GameConfig = {
 		SoloMarkerCount = 1,
 		GroupMarkerCount = 2, -- up to two markers with multiple active players
 		MarkerMinSeparationStuds = 14, -- markers must not overlap into unreadability
+	},
+
+	TarGlands = {
+		-- Attack: floor patches that cost no Integrity but take your sprint
+		-- (design/gdd/monster-mutations.md, TarRules). Placement mirrors Bomb
+		-- Belly: patches land where players are standing and never follow them.
+		DangerStars = 2,
+		AnticipationSeconds = 0.5, -- glands swell before the spit; safe 0.3-1
+		PatchRadiusStuds = 9, -- how much floor one patch denies; safe 6-14
+		PatchLifetimeSeconds = 12, -- how long a patch stays walkable-but-sticky; safe 6-20
+		PatchFadeSeconds = 1.5, -- final fade before a patch disappears; safe 0.5-3
+		PatchHeightToleranceStuds = 8, -- vertical slack when testing "in the tar"; safe 5-12
+		SprintLockLingerSeconds = 2, -- sprint stays locked this long after stepping out; safe 1-4
+		SoloPatchCount = 1,
+		GroupPatchCount = 2, -- up to two patches with multiple active players
+		PatchMinSeparationStuds = 12, -- patches must not merge into one unreadable pool
+	},
+
+	IronLung = {
+		-- Attack: fired the instant it acquires a target. No Integrity damage —
+		-- it takes your breath and your exits instead (IronLungRules).
+		DangerStars = 2,
+		ScreamRadiusStuds = 60, -- who loses breath; passes through walls on purpose; safe 35-90
+		StaminaDrainFraction = 0.5, -- share of the CURRENT bar the scream takes; safe 0.3-0.8
+		DoorSlamRadiusStuds = 45, -- open doors this close slam shut; safe 25-70
+		DoorSlamPlayerClearanceStuds = 6, -- never slam a door someone is standing in; safe 4-10
+		DoorSlamSeconds = 0.35, -- slam travel time (a slide takes Chamber.DoorOpenSeconds); safe 0.2-0.8
+	},
+
+	RelayHunger = {
+		-- Passive: it can undo your work. Left alone at a relay you already
+		-- pressed, it drains the relay back to red (RelayHungerRules).
+		-- Guardrails exist so a run always converges: one relay at a time, a
+		-- hard cap per chamber, and nothing at all once the exit is open.
+		DangerStars = 3,
+		DrainSeconds = 8, -- unwatched time at a pressed relay before it flips back; safe 5-15
+		DrainRadiusStuds = 10, -- how close it must stand to work on a relay; safe 6-16
+		MaxDrainsPerChamber = 2, -- hard cap; the run must still be winnable; safe 1-4
+		WarningLightRGB = { 255, 176, 48 }, -- relay light while it is being drained: amber, still savable
+	},
+
+	ThirdEye = {
+		-- Passive: a detached eye patrols a different unpressed relay room from
+		-- the body, and whatever it senses, the body chases (ThirdEyeRig).
+		-- It obeys the same grid line of sight as the body, so walls and closed
+		-- doors hide you from it identically.
+		DangerStars = 3,
+		SpeedStuds = 8, -- below Stamina.WalkSpeedStuds (10) so a walking player can still leave it behind; safe 5-12
+		HoverHeightStuds = 7, -- flight height above the floor; safe 5-10
+		SightRangeStuds = 40, -- shorter than the body's 55; safe 24-60
+		SightConeDegrees = 150, -- TOTAL cone: wide, it is nothing but an eye; safe 90-200
+		ProximitySenseRadiusStuds = 7, -- felt regardless of facing; safe 5-10
+		TurnSpeedDegreesPerSecond = 240, -- heading lerp rate; safe 120-480
+		RepathSeconds = 0.75, -- BFS repath interval; safe 0.5-1.5
+		ArriveRadiusStuds = 6, -- counts as having reached its patrol room; safe 4-10
+		BobStuds = 0.5, -- vertical float amplitude; safe 0-1.5
+		BobSeconds = 2.4, -- one full float cycle; safe 1-4
+		IrisIdleRGB = { 255, 176, 48 }, -- amber: searching, has not found you
+		IrisAlertRGB = { 255, 45, 45 }, -- red: it has you, and the body is coming
+	},
+
+	OverclockedLegs = {
+		-- Passive: it chases faster than you can sprint, but must stop and vent
+		-- (design/gdd/monster-mutations.md, OverclockRules). Speed overrides do
+		-- not stack — the highest single override wins, so this beats Rocket
+		-- Legs' multiplier rather than multiplying with it.
+		DangerStars = 3,
+		ChaseSpeedStuds = 25, -- above Stamina.SprintSpeedStuds (20) on purpose; safe 21-30
+		VentAfterChaseSeconds = 8, -- seconds of chasing before it must vent; safe 5-14
+		VentSeconds = 3, -- frozen, silent-on-attacks vent window; safe 2-5
+		BudgetRegenPerSecond = 2, -- chase budget regained per second while not chasing; safe 0.5-4
+		VentSteamStuds = 3.4, -- size of the steam puff drawn at each vent stack; safe 2-5
+	},
+
+	StaticHide = {
+		-- Passive: its hide drinks light, so every flashlight degrades near it
+		-- (design/gdd/monster-mutations.md, StaticHideRules). Rendered entirely
+		-- client-side in FlashlightClient — costs no remotes.
+		DangerStars = 2,
+		CorruptRadiusStuds = 25, -- beams start degrading inside this; safe 15-40
+		MinRangeFraction = 0.4, -- worst-case beam throw, as a fraction of normal; safe 0.25-0.6
+		MinBrightnessFraction = 0.45, -- worst-case bulb brightness; safe 0.2-0.7
+		FlickerHz = 9, -- flicker rate while it is not chasing you; safe 4-14
+		ChaseFlickerHz = 18, -- strobe rate while it is chasing you; safe 12-30
+		BaseDipFraction = 0.35, -- share of the effect that is constant rather than flicker; safe 0.2-0.6
+		BlackoutSeverity = 0.9, -- severity at which a chase strobe cuts the bulb entirely; safe 0.75-1 (1 = never)
 	},
 }
 

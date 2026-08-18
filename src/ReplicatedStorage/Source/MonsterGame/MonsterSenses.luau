@@ -18,7 +18,10 @@
 	    last known position — whichever comes first — so a single corner is
 	    not enough to shake it.
 
-	All tuning lives in GameConfig.Monster.
+	Tuning defaults to GameConfig.Monster, but canSense accepts a SenseConfigType
+	so a second, differently-eyed senser can reuse the same geometry: the Third
+	Eye mutation's detached eye passes GameConfig.ThirdEye (wider cone, shorter
+	range) and gets identical line-of-sight and cone rules for free.
 --]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -31,6 +34,14 @@ local EPSILON = 1e-4
 export type StateType = {
 	mode: MonsterAlertMode.EnumType,
 	graceRemaining: number, -- seconds of Investigate left before giving up (0 outside Investigate)
+}
+
+-- What one senser can perceive. GameConfig.Monster and GameConfig.ThirdEye both
+-- satisfy this shape.
+export type SenseConfigType = {
+	SightRangeStuds: number,
+	SightConeDegrees: number,
+	ProximitySenseRadiusStuds: number,
 }
 
 local MonsterSenses = {}
@@ -47,25 +58,28 @@ end
 	@param targetPosition -- the player's world position
 	@param hasLineOfSight -- grid line of sight, from ChamberNav.hasLineOfSight;
 	       required for every kind of sensing, so walls always hide
+	@param senseConfig -- whose eyes these are; defaults to GameConfig.Monster
 ]]
 function MonsterSenses.canSense(
 	fromPosition: Vector3,
 	lookDirection: Vector3,
 	targetPosition: Vector3,
-	hasLineOfSight: boolean
+	hasLineOfSight: boolean,
+	senseConfig: SenseConfigType?
 ): boolean
 	if not hasLineOfSight then
 		return false
 	end
 
+	local config = senseConfig or GameConfig.Monster
 	local offset = flatten(targetPosition - fromPosition)
 	local distance = offset.Magnitude
 
 	-- Close enough to hear/feel: facing does not matter this near.
-	if distance <= GameConfig.Monster.ProximitySenseRadiusStuds then
+	if distance <= config.ProximitySenseRadiusStuds then
 		return true
 	end
-	if distance > GameConfig.Monster.SightRangeStuds then
+	if distance > config.SightRangeStuds then
 		return false
 	end
 
@@ -76,7 +90,7 @@ function MonsterSenses.canSense(
 
 	-- Inside the forward cone: half the total cone angle to either side.
 	local cosineToTarget = look.Unit:Dot(offset.Unit)
-	return cosineToTarget >= math.cos(math.rad(GameConfig.Monster.SightConeDegrees / 2))
+	return cosineToTarget >= math.cos(math.rad(config.SightConeDegrees / 2))
 end
 
 --- Fresh alert state: patrolling, nobody seen yet.

@@ -73,6 +73,52 @@ local function rectsOverlap(a: ChamberPlanner.CellRect, b: ChamberPlanner.CellRe
 	return a.x < b.x + b.w and b.x < a.x + a.w and a.y < b.y + b.h and b.y < a.y + a.h
 end
 
+-- Cells strictly between two rects along the axis they are separated on. Rects
+-- that overlap on both axes return a negative gap.
+local function rectGapCells(a: ChamberPlanner.CellRect, b: ChamberPlanner.CellRect): number
+	local gapX = math.max(b.x - (a.x + a.w), a.x - (b.x + b.w))
+	local gapY = math.max(b.y - (a.y + a.h), a.y - (b.y + b.h))
+	return math.max(gapX, gapY)
+end
+
+-- Longest straight run of corridor cells (walkable but outside every room)
+-- found along any row or column. This is the hallway-length measure: a run of
+-- N means N * cellStuds of unbroken corridor between rooms.
+local function longestCorridorRun(plan: ChamberPlanner.ChamberPlan): number
+	local isRoomCell: { { boolean } } = {}
+	for y = 1, plan.gridCells do
+		isRoomCell[y] = table.create(plan.gridCells, false)
+	end
+	for _, room in plan.rooms do
+		for y = room.rect.y, room.rect.y + room.rect.h - 1 do
+			for x = room.rect.x, room.rect.x + room.rect.w - 1 do
+				isRoomCell[y][x] = true
+			end
+		end
+	end
+
+	local function isCorridor(x: number, y: number): boolean
+		return plan.walkable[y][x] and not isRoomCell[y][x]
+	end
+
+	local longest = 0
+	for y = 1, plan.gridCells do
+		local run = 0
+		for x = 1, plan.gridCells do
+			run = if isCorridor(x, y) then run + 1 else 0
+			longest = math.max(longest, run)
+		end
+	end
+	for x = 1, plan.gridCells do
+		local run = 0
+		for y = 1, plan.gridCells do
+			run = if isCorridor(x, y) then run + 1 else 0
+			longest = math.max(longest, run)
+		end
+	end
+	return longest
+end
+
 return function()
 	describe("ChamberPlanner.generate determinism", function()
 		it("test_chamberplanner_same_seed_produces_identical_plan", function()
@@ -229,6 +275,42 @@ return function()
 					expect(inside.y >= rect.y and inside.y < rect.y + rect.h).to.equal(true)
 					expect(plan.walkable[outside.y][outside.x]).to.equal(true)
 				end
+			end
+		end)
+	end)
+
+	describe("ChamberPlanner.generate corridor length", function()
+		it("test_chamberplanner_rooms_separated_by_double_room_padding", function()
+			-- Every room is inset RoomPaddingCells from its BSP leaf border, so any
+			-- two rooms are separated by at least twice that -- the gutter every
+			-- corridor runs through.
+			local minimumGap = 2 * GameConfig.Chamber.RoomPaddingCells
+			for seed = SWEEP_BASE_SEED, SWEEP_BASE_SEED + SEED_SWEEP - 1 do
+				-- Arrange / Act
+				local plan = ChamberPlanner.generate(seed)
+
+				-- Assert
+				for index, room in plan.rooms do
+					for otherIndex, other in plan.rooms do
+						if otherIndex > index then
+							expect(rectGapCells(room.rect, other.rect) >= minimumGap).to.equal(true)
+						end
+					end
+				end
+			end
+		end)
+
+		it("test_chamberplanner_every_seed_has_a_long_straight_corridor", function()
+			-- A corridor crossing one gutter perpendicular is 2 * RoomPaddingCells
+			-- long; every layout must contain at least one such run, otherwise the
+			-- chamber is just a series of abutting rooms.
+			local minimumRun = 2 * GameConfig.Chamber.RoomPaddingCells
+			for seed = SWEEP_BASE_SEED, SWEEP_BASE_SEED + SEED_SWEEP - 1 do
+				-- Arrange / Act
+				local plan = ChamberPlanner.generate(seed)
+
+				-- Assert
+				expect(longestCorridorRun(plan) >= minimumRun).to.equal(true)
 			end
 		end)
 	end)

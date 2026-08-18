@@ -25,9 +25,13 @@ local Workspace = game:GetService("Workspace")
 
 local Network = require(ReplicatedStorage.Source.Network)
 local Signal = require(ReplicatedStorage.Source.Signal)
+local SoundManager = require(ReplicatedStorage.Source.SoundManager)
+local SoundName = require(ReplicatedStorage.Source.SharedConstants.SoundName)
 local GamePhase = require(ReplicatedStorage.Source.MonsterGame.GamePhase)
 local MutationId = require(ReplicatedStorage.Source.MonsterGame.MutationId)
 local MutationInfo = require(ReplicatedStorage.Source.MonsterGame.MutationInfo)
+local MutationRules = require(ReplicatedStorage.Source.MonsterGame.MutationRules)
+local pickVoteOptions = require(ReplicatedStorage.Source.MonsterGame.pickVoteOptions)
 local GameConfig = require(ReplicatedStorage.Source.MonsterGame.GameConfig)
 local GameTypes = require(ReplicatedStorage.Source.MonsterGame.GameTypes)
 local getNextAttackId = require(ReplicatedStorage.Source.MonsterGame.getNextAttackId)
@@ -48,6 +52,22 @@ local BombBellyAttack = require(ServerStorage.Source.MonsterGame.Attacks.BombBel
 
 -- Conservative full-cycle duration per attack, used to avoid starting an
 -- attack the round timer would cut off mid-telegraph (unfair to players)
+-- Everything a chamber run may offer, in no particular order: each ballot is
+-- drawn from here (pickVoteOptions), so a run installs CHAMBER_VOTE_OPTION_COUNT
+-- of these at most and no two runs build the same monster.
+local CHAMBER_MUTATION_POOL: { MutationId.EnumType } = {
+	MutationId.LaserEye,
+	MutationId.RocketLegs,
+	MutationId.BombBelly,
+	MutationId.TarGlands,
+	MutationId.IronLung,
+	MutationId.OverclockedLegs,
+	MutationId.StaticHide,
+	MutationId.RelayHunger,
+	MutationId.ThirdEye,
+}
+local CHAMBER_VOTE_OPTION_COUNT = 3
+
 local ATTACK_SECONDS_ESTIMATE: { [MutationId.EnumType]: number } = {
 	[MutationId.LaserEye] = 6.0, -- includes an optional perch hop
 	[MutationId.RocketLegs] = 4.8,
@@ -125,6 +145,20 @@ local function getInstalledIds(): { MutationId.EnumType }
 		table.insert(ids, installed.mutationId)
 	end
 	return ids
+end
+
+-- The arena rotation can only fire mutations that have a runner in Attacks/.
+-- Passives never do, and chamber-only attacks (Tar Glands, Iron Lung — they
+-- live in ChamberMonsterServer) do not either, so both are filtered out here
+-- rather than crashing on a nil runner if this dormant loop is switched back on.
+local function getRunnableAttackIds(): { MutationId.EnumType }
+	local runnable: { MutationId.EnumType } = {}
+	for _, mutationId in MutationRules.getAttackIds(getInstalledIds()) do
+		if attackRunnerById[mutationId] ~= nil then
+			table.insert(runnable, mutationId)
+		end
+	end
+	return runnable
 end
 
 local function anyPlayersPresent(): boolean
@@ -227,7 +261,9 @@ local function maybeRepositionAsync(attackId: MutationId.EnumType)
 end
 
 -- Runs one survival round. Returns true when the group cleared it.
-local function runSurvivalAsync(newestMutationId: MutationId.EnumType, durationSeconds: number): boolean
+-- `newestAttackId` is the mutation that just attached when it can actually
+-- attack (passives never open a round with a telegraph).
+local function runSurvivalAsync(newestAttackId: MutationId.EnumType?, durationSeconds: number): boolean
 	GameLoopServer._lastSurvivorName = nil
 	setPhase(GamePhase.Survival, durationSeconds)
 
@@ -244,9 +280,21 @@ local function runSurvivalAsync(newestMutationId: MutationId.EnumType, durationS
 	task.wait(GameConfig.Run.FirstTelegraphDelaySeconds)
 
 	while not runFailed and os.clock() < roundEndsAt and anyPlayersPresent() do
-		local attackId = getNextAttackId(getInstalledIds(), lastAttackId)
-		if lastAttackId == nil then
-			attackId = newestMutationId -- newest mutation attacks first after being attached
+		-- Passives are installed but never scheduled, and some attack mutations
+		-- are chamber-only (they have no arena runner in Attacks/), so the
+		-- rotation is whatever is both an attack AND runnable here.
+		local attackIds = getRunnableAttackIds()
+		if #attackIds == 0 then
+			-- Nothing installed can fire yet: ride the timer out.
+			while os.clock() < roundEndsAt and not runFailed and anyPlayersPresent() do
+				task.wait(0.1)
+			end
+			break
+		end
+
+		local attackId = getNextAttackId(attackIds, lastAttackId)
+		if lastAttackId == nil and newestAttackId ~= nil then
+			attackId = newestAttackId -- newest attack goes first after being attached
 		end
 
 		-- Never start an attack the timer would cut off mid-telegraph
@@ -312,20 +360,11 @@ local function resetForNewRun()
 	GameLoopServer._runDurationSeconds = nil
 end
 
--- Mutations not yet installed, Bomb Belly offered first (brief's round-2
--- rule generalized). Two or more -> a vote; exactly one -> auto-attach.
-local function getUninstalledMutations(): { MutationId.EnumType }
-	local installed: { [MutationId.EnumType]: boolean } = {}
-	for _, id in getInstalledIds() do
-		installed[id] = true
-	end
-	local uninstalled: { MutationId.EnumType } = {}
-	for _, id in { MutationId.BombBelly, MutationId.LaserEye, MutationId.RocketLegs } do
-		if not installed[id] then
-			table.insert(uninstalled, id)
-		end
-	end
-	return uninstalled
+-- This chamber's ballot: CHAMBER_VOTE_OPTION_COUNT uninstalled mutations with
+-- at least one Attack and one Passive among them (pickVoteOptions). Two or
+-- more -> a vote; exactly one left in the pool -> it auto-attaches.
+local function buildChamberBallot(): { MutationId.EnumType }
+	return pickVoteOptions(CHAMBER_MUTATION_POOL, getInstalledIds(), CHAMBER_VOTE_OPTION_COUNT, rng)
 end
 
 -- The full chamber run (ADR-003 + ADR-004): per chamber, the monster waits
@@ -343,6 +382,11 @@ local function runChamberArcAsync(): boolean
 	end)
 	local runCleared = true
 
+	-- One bed for the whole arc: started here rather than per chamber so it
+	-- rides across transitions instead of restarting on each one. Every exit
+	-- path below stops it.
+	SoundManager:PlayMainSound(SoundName.ChamberAmbience)
+
 	for chamberIndex = 1, chamberTotal do
 		GameLoopServer._roundIndex = chamberIndex
 		ChamberServer.prepare(rng:NextInteger(1, 2 ^ 30), chamberIndex, chamberTotal)
@@ -355,17 +399,14 @@ local function runChamberArcAsync(): boolean
 		teleportAllCharacters(ChamberBuilder.getNextSpawnCFrame)
 		task.wait(GameConfig.Chamber.EntryBeatSeconds)
 
-		-- Vote a new part onto the dormant monster (chamber 1: Laser vs
-		-- Rocket; later: Bomb vs the unchosen; last remaining auto-attaches).
-		local uninstalled = getUninstalledMutations()
-		if #uninstalled >= 2 then
-			local options: { MutationId.EnumType } = if chamberIndex == 1
-				then { MutationId.LaserEye, MutationId.RocketLegs }
-				else uninstalled
-			local winner, contributors = runVoteAsync(options)
+		-- Vote a new part onto the dormant monster. A fresh ballot is drawn per
+		-- chamber; when the pool has run down to one, it auto-attaches.
+		local ballot = buildChamberBallot()
+		if #ballot >= 2 then
+			local winner, contributors = runVoteAsync(ballot)
 			runAssemblyAsync(winner, contributors)
-		elseif #uninstalled == 1 then
-			runAssemblyAsync(uninstalled[1], {}) -- "THE LAB MADE IT WORSE"
+		elseif #ballot == 1 then
+			runAssemblyAsync(ballot[1], {}) -- "THE LAB MADE IT WORSE"
 		end
 
 		-- Wake countdown, then the hunt.
@@ -387,12 +428,14 @@ local function runChamberArcAsync(): boolean
 		end
 		if not cleared or not anyPlayersPresent() then
 			allCapturedConnection:Disconnect()
+			SoundManager:StopMainSound()
 			return false -- server emptied mid-run
 		end
 		PlayerStateServer.releaseAndRestoreAll()
 	end
 
 	allCapturedConnection:Disconnect()
+	SoundManager:StopMainSound()
 	PlayerStateServer.releaseAndRestoreAll()
 	teleportAllCharacters(LobbyBuilder.getNextSpawnCFrame)
 	showResult(runCleared)
@@ -414,7 +457,10 @@ local function runOnceAsync(): boolean
 	local round1Options: { MutationId.EnumType } = { MutationId.LaserEye, MutationId.RocketLegs }
 	local winner1, contributors1 = runVoteAsync(round1Options)
 	runAssemblyAsync(winner1, contributors1)
-	local cleared1 = runSurvivalAsync(winner1, GameConfig.Run.Survival1Seconds)
+	local cleared1 = runSurvivalAsync(
+		if attackRunnerById[winner1] ~= nil then winner1 else nil,
+		GameConfig.Run.Survival1Seconds
+	)
 	if not anyPlayersPresent() then
 		return false
 	end
@@ -432,7 +478,10 @@ local function runOnceAsync(): boolean
 	local round2Options: { MutationId.EnumType } = { MutationId.BombBelly, unchosen }
 	local winner2, contributors2 = runVoteAsync(round2Options)
 	runAssemblyAsync(winner2, contributors2)
-	local cleared2 = runSurvivalAsync(winner2, GameConfig.Run.Survival2Seconds)
+	local cleared2 = runSurvivalAsync(
+		if attackRunnerById[winner2] ~= nil then winner2 else nil,
+		GameConfig.Run.Survival2Seconds
+	)
 	if not anyPlayersPresent() then
 		return false
 	end

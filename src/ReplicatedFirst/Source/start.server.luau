@@ -61,6 +61,14 @@ local function postGameLoadTasksAsync()
 	LoadingScreen.updateDetailText("Fetching products...")
 	DevProductPriceList.setupAsync()
 
+	-- Warm the audio cache while the loading screen is still up. Without this
+	-- the first play of each sound lands about half a second after the event
+	-- that triggered it, because the client only starts fetching the asset when
+	-- the sound reaches it.
+	local SoundManager = require(ReplicatedStorage.Source.SoundManager)
+	LoadingScreen.updateDetailText("Loading audio...")
+	SoundManager:PreloadAllAsync()
+
 	local characterLoadedWrapper = CharacterLoadedWrapper.new(localPlayer)
 	if not characterLoadedWrapper:isLoaded() then
 		LoadingScreen.updateDetailText("Spawning character...")

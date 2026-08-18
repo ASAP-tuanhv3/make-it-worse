@@ -89,4 +89,15 @@ export type BombTelegraphType = {
 	startedAtServerTime: number,
 }
 
+-- Iron Lung's scream (RemoteEvents.MonsterScream). Not a telegraph: there is
+-- nothing to dodge, so clients react rather than render — each one drains its
+-- own stamina bar if its character is inside the radius.
+export type ScreamType = {
+	mutationId: MutationId.EnumType,
+	originPosition: Vector3,
+	radiusStuds: number,
+	drainFraction: number,
+	startedAtServerTime: number,
+}
+
 return {}

@@ -45,6 +45,7 @@ local STAMINA_TRACK_COLOR = Color3.fromRGB(40, 44, 66)
 local STAMINA_READY_COLOR = Color3.fromRGB(120, 205, 255)
 local STAMINA_SPRINT_COLOR = Color3.fromRGB(255, 235, 130)
 local STAMINA_EXHAUSTED_COLOR = Color3.fromRGB(255, 110, 90)
+local STAMINA_TAR_LOCKED_COLOR = Color3.fromRGB(96, 92, 112) -- tar is holding the sprint shut
 local SPRINT_BUTTON_COLOR = Color3.fromRGB(60, 70, 100)
 local FLASHLIGHT_ON_COLOR = Color3.fromRGB(255, 244, 214)
 local FLASHLIGHT_OFF_COLOR = Color3.fromRGB(110, 116, 140)
@@ -495,21 +496,30 @@ end
 
 --[[
 	Renders the sprint meter. Blue while stamina is available, yellow while
-	sprinting, red once the bar has run dry and sprint is locked out.
+	sprinting, red once the bar has run dry and sprint is locked out, and tar
+	black while Tar Glands is holding the sprint shut — the bar is still full
+	in that case, so the colour is the only thing that explains the refusal.
 
 	@param fraction -- 0..1 stamina remaining
 	@param isSprinting -- sprinting right now
 	@param isExhausted -- ran dry; sprint refused until the bar recovers
+	@param isSprintLocked -- standing in (or just out of) tar; sprint refused
 --]]
-function UISurvivalHud.setStamina(fraction: number, isSprinting: boolean, isExhausted: boolean)
+function UISurvivalHud.setStamina(
+	fraction: number,
+	isSprinting: boolean,
+	isExhausted: boolean,
+	isSprintLocked: boolean?
+)
 	local fill = UISurvivalHud._staminaFill
 	if not fill then
 		return
 	end
 
 	fill.Size = UDim2.fromScale(math.clamp(fraction, 0, 1), 1)
-	fill.BackgroundColor3 = if isExhausted
-		then STAMINA_EXHAUSTED_COLOR
+	fill.BackgroundColor3 = if isSprintLocked
+		then STAMINA_TAR_LOCKED_COLOR
+		elseif isExhausted then STAMINA_EXHAUSTED_COLOR
 		elseif isSprinting then STAMINA_SPRINT_COLOR
 		else STAMINA_READY_COLOR
 end

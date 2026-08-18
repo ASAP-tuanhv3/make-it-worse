@@ -1,8 +1,10 @@
 --!strict
 
 --[[
-	Menu layer for the public mutation vote. Shows exactly two large
-	mobile-friendly cards. Each card displays: mutation name, big silhouette
+	Menu layer for the public mutation vote. Shows one large mobile-friendly
+	card per option on the ballot (two or three — the server decides, see
+	pickVoteOptions), laid out edge to edge with even gaps. Each card displays:
+	mutation name, big silhouette
 	icon, action verb, danger stars, counterplay line, and the avatar tokens
 	of everyone currently voting for it. Players can change their vote until
 	the vote locks; tokens visibly move between cards on re-vote.
@@ -68,14 +70,27 @@ local function buildDangerText(stars: number): string
 	return text
 end
 
-local function createCard(mutationId: MutationId.EnumType, positionX: number): CardRefs
+local CARD_GAP_SCALE = 0.03 -- gap between cards, and to either edge
+
+-- Even columns for `cardCount` cards: same margin at both edges as between
+-- cards, so two fat cards and three narrow ones both look deliberate.
+local function getCardLayout(cardCount: number): (number, { number })
+	local widthScale = (1 - CARD_GAP_SCALE * (cardCount + 1)) / math.max(cardCount, 1)
+	local centersX: { number } = {}
+	for index = 1, cardCount do
+		table.insert(centersX, CARD_GAP_SCALE * index + widthScale * (index - 1) + widthScale / 2)
+	end
+	return widthScale, centersX
+end
+
+local function createCard(mutationId: MutationId.EnumType, positionX: number, widthScale: number): CardRefs
 	local container = UIMutationVote._cardsContainer :: Frame
 	local info = MutationInfo[mutationId]
 
 	local card = Instance.new("TextButton")
 	card.Name = "Card" .. mutationId
 	card.Text = ""
-	card.Size = UDim2.fromScale(0.46, 1)
+	card.Size = UDim2.fromScale(widthScale, 1)
 	card.Position = UDim2.fromScale(positionX, 0.5)
 	card.AnchorPoint = Vector2.new(0.5, 0.5)
 	card.BackgroundColor3 = CARD_COLOR
@@ -316,7 +331,7 @@ function UIMutationVote._stopCountdown()
 	end
 end
 
--- Called when the Vote phase begins: rebuilds the two cards
+-- Called when the Vote phase begins: rebuilds one card per ballot option
 function UIMutationVote.beginVote(snapshot: GameTypes.GameSnapshotType)
 	clearCards()
 
@@ -325,9 +340,9 @@ function UIMutationVote.beginVote(snapshot: GameTypes.GameSnapshotType)
 		return
 	end
 
-	local cardPositionsX = { 0.26, 0.74 }
+	local widthScale, centersX = getCardLayout(#voteOptions)
 	for index, option in voteOptions do
-		local cardRefs = createCard(option.mutationId, cardPositionsX[index] or 0.5)
+		local cardRefs = createCard(option.mutationId, centersX[index] or 0.5, widthScale)
 		table.insert(UIMutationVote._cards, cardRefs)
 	end
 	UIMutationVote.updateVotes(snapshot)

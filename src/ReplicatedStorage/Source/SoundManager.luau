@@ -1,6 +1,8 @@
 --!strict
+local ContentProvider = game:GetService("ContentProvider")
 local Debris = game:GetService("Debris")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 
 local SoundList = require(ReplicatedStorage.Source.SharedConstants.Sounds)
 
@@ -12,6 +14,7 @@ local SFX_GROUP_NAME = "SFXGroup"
 local MAIN_SOUND_NAME = "MainSound"
 local SFX_TEMPLATE_NAME = "SFX1"
 local LOCAL_SOUND_TEMPLATE_NAME = "LocalSound"
+local PRELOAD_FOLDER_NAME = "Preloaded"
 
 -- Fallback lifetime for one-shot clones whose Ended never fires (e.g. a bad
 -- or unloaded asset id). Any one-shot SFX longer than this gets cut off —
@@ -23,6 +26,15 @@ local ONE_SHOT_LIFETIME_SECONDS = 10
 -- forever — Ended never fires and the clone sits until the Debris window
 -- expires. Clamping keeps every roll audible and finite.
 local MIN_PLAYBACK_SPEED = 0.05
+
+-- Extra time a SERVER-created one-shot is kept alive past its own Ended.
+-- A server one-shot replicates as an instance; the client cannot start playing
+-- until it has fetched the asset, which measures ~0.5s behind the server's own
+-- playback. Destroying the clone the instant the SERVER's copy ends deletes the
+-- instance out from under a client that has not finished — or not started —
+-- playing it, which silences short one-shots entirely. Client-side callers have
+-- no replication gap and still destroy immediately.
+local SERVER_ONE_SHOT_GRACE_SECONDS = 2
 
 local rng = Random.new()
 
@@ -70,13 +82,21 @@ local function playOneShot(name: string, template: Sound, parent: Instance)
 	end
 
 	-- Not tracked in a Connections container: Once disconnects itself after
-	-- firing and the sound is destroyed immediately after, so there is
-	-- nothing left to leak. The Debris:AddItem below covers the case where
-	-- Ended never fires at all.
+	-- firing and the sound is destroyed soon after, so there is nothing left
+	-- to leak. The Debris:AddItem below covers the case where Ended never
+	-- fires at all.
 	sound.Ended:Once(function()
+		if RunService:IsServer() then
+			-- See SERVER_ONE_SHOT_GRACE_SECONDS: our Ended says nothing about
+			-- whether every client has finished playing its copy.
+			task.delay(SERVER_ONE_SHOT_GRACE_SECONDS, function()
+				sound:Destroy()
+			end)
+			return
+		end
 		sound:Destroy()
 	end)
-	Debris:AddItem(sound, ONE_SHOT_LIFETIME_SECONDS)
+	Debris:AddItem(sound, ONE_SHOT_LIFETIME_SECONDS + SERVER_ONE_SHOT_GRACE_SECONDS)
 
 	sound.Parent = parent
 	sound:Play()
@@ -102,6 +122,38 @@ function SoundController:PlayLocalSound(name: string, parent: Instance)
 	playOneShot(name, template, parent)
 end
 
+--- Plays a looped positional sound parented to `parent` and returns the Sound
+--- so the caller can stop it later with StopLoop(). The entry is expected to
+--- be Looped in SharedConstants/Sounds — a non-looped one still loops, but
+--- that is almost always a registry mistake, so it warns.
+function SoundController:PlayLocalLoop(name: string, parent: Instance): Sound
+	local entry = getSoundEntry(name)
+	if not entry.Looped then
+		warn(`Sound "{name}" is not marked Looped in SharedConstants/Sounds — looping it anyway.`)
+	end
+
+	local sfxGroup = SoundsFolder:WaitForChild(SFX_GROUP_NAME)
+	local template = sfxGroup:WaitForChild(LOCAL_SOUND_TEMPLATE_NAME) :: Sound
+
+	local sound = template:Clone()
+	sound.Name = name .. "_Loop"
+	applySoundEntry(sound, entry)
+	sound.Looped = true
+	sound.Parent = parent
+	sound:Play()
+	return sound
+end
+
+--- Stops and destroys a loop handed back by PlayLocalLoop. Nil-safe, so
+--- teardown paths can call it unconditionally.
+function SoundController:StopLoop(sound: Sound?)
+	if not sound then
+		return
+	end
+	sound:Stop()
+	sound:Destroy()
+end
+
 --- Plays (or restarts) the shared background music/sound.
 function SoundController:PlayMainSound(name: string)
 	local entry = getSoundEntry(name)
@@ -110,6 +162,14 @@ function SoundController:PlayMainSound(name: string)
 	applySoundEntry(mainSound, entry)
 	mainSound.TimePosition = 0
 	mainSound:Play()
+end
+
+--- Stops the shared background music/sound. Leaves the MainSound instance in
+--- place so the next PlayMainSound can reuse it.
+function SoundController:StopMainSound()
+	local backgroundGroup = SoundsFolder:WaitForChild(BACKGROUND_GROUP_NAME)
+	local mainSound = backgroundGroup:WaitForChild(MAIN_SOUND_NAME) :: Sound
+	mainSound:Stop()
 end
 
 --- Creates (or reuses) a named, non-local sound inside an existing SoundGroup
@@ -158,6 +218,37 @@ function SoundController:RemoveCustom(name: string, parentName: string)
 	end
 end
 
+--- Fetches every registered sound so the first play is immediate. Yields.
+--- Call once from the client entry point during the loading screen: without it
+--- the first play of each asset arrives about half a second late, because the
+--- client only starts fetching when the sound reaches it.
+---
+--- The holder of silent Sound instances is deliberately KEPT for the session.
+--- Preloaded audio stays resident only while something still references it —
+--- destroy the holder and the engine releases the content, so the next play is
+--- cold again and the preload bought nothing.
+function SoundController:PreloadAllAsync()
+	local existing = SoundsFolder:FindFirstChild(PRELOAD_FOLDER_NAME)
+	if existing then
+		existing:Destroy() -- re-preload: drop the previous references first
+	end
+
+	local holder = Instance.new("Folder")
+	holder.Name = PRELOAD_FOLDER_NAME
+	holder.Parent = SoundsFolder
+
+	local queue = {}
+	for name, entry in SoundList do
+		local sound = Instance.new("Sound")
+		sound.Name = name
+		sound.SoundId = entry.SoundId
+		sound.Parent = holder
+		table.insert(queue, sound)
+	end
+
+	ContentProvider:PreloadAsync(queue)
+end
+
 --- Creates the SoundGroups and template Sounds. Call once from the server entry point.
 function SoundController:SetUp()
 	local backgroundGroup = Instance.new("SoundGroup")
@@ -167,7 +258,7 @@ function SoundController:SetUp()
 
 	local sfxGroup = Instance.new("SoundGroup")
 	sfxGroup.Name = SFX_GROUP_NAME
-	sfxGroup.Volume = 0.2
+	sfxGroup.Volume = 0.45
 	sfxGroup.Parent = SoundsFolder
 
 	local mainSound = Instance.new("Sound")

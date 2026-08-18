@@ -70,6 +70,15 @@ local GameString = {
 	RunDurationFormat = "RUN TIME: %d:%02d",
 	ContributedByFormat = "by %s",
 
+	-- Mutation callouts
+	RelayDrainedBanner = "IT UNDID A RELAY",
+	RelayDrainedSubtitleFormat = "RELAYS %d/%d — GO BACK", -- pressed, total
+	IronLungScreamBanner = "IT SCREAMED",
+	IronLungScreamSubtitle = "YOUR BREATH IS GONE AND THE DOORS ARE SHUT",
+
+	-- Mutation cards
+	PassiveVerb = "ALWAYS ON", -- shown where an attack mutation names its action
+
 	-- HUD
 	ActiveCapturedFormat = "%d ACTIVE · %d JARRED",
 	DangerStar = "★",

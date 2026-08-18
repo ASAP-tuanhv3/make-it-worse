@@ -93,22 +93,28 @@ local function splitIntoLeaves(rng: Random, rect: CellRect, config: ChamberConfi
 	end
 end
 
--- Inset a room into its leaf: a 1-cell wall margin on every side plus a
--- random shrink, clamped to MinRoomCells. Halls skip the shrink entirely.
+-- Inset a room into its leaf: a RoomPaddingCells wall margin on every side plus
+-- a random shrink, clamped to MinRoomCells. Halls skip the shrink entirely.
+-- The margin is what makes corridors corridors: two rooms across a leaf seam
+-- end up 2 * RoomPaddingCells apart, and the link carved between them runs
+-- through that whole gutter.
 local function makeRoomRect(rng: Random, leaf: CellRect, isHall: boolean, config: ChamberConfig): CellRect
-	local availW = leaf.w - 2
-	local availH = leaf.h - 2
+	local padding = config.RoomPaddingCells
+	local availW = leaf.w - 2 * padding
+	local availH = leaf.h - 2 * padding
 	local w = availW
 	local h = availH
 	if not isHall then
-		w = math.max(config.MinRoomCells, availW - rng:NextInteger(0, math.floor(leaf.w / 4)))
-		h = math.max(config.MinRoomCells, availH - rng:NextInteger(0, math.floor(leaf.h / 4)))
+		-- Shrink is gentle now that padding carries the corridor length; a big
+		-- shrink here would only make rooms cramped without adding hallway.
+		w = math.max(config.MinRoomCells, availW - rng:NextInteger(0, math.floor(leaf.w / 6)))
+		h = math.max(config.MinRoomCells, availH - rng:NextInteger(0, math.floor(leaf.h / 6)))
 		w = math.min(w, availW)
 		h = math.min(h, availH)
 	end
 	local offsetX = if w < availW then rng:NextInteger(0, availW - w) else 0
 	local offsetY = if h < availH then rng:NextInteger(0, availH - h) else 0
-	return { x = leaf.x + 1 + offsetX, y = leaf.y + 1 + offsetY, w = w, h = h }
+	return { x = leaf.x + padding + offsetX, y = leaf.y + padding + offsetY, w = w, h = h }
 end
 
 local function fillRect(walkable: { { boolean } }, rect: CellRect)

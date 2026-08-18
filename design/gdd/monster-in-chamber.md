@@ -216,6 +216,11 @@ funny: "YOU gave it Rocket Legs, now it outruns us."
 - **AlertEyeClient / `Attribute.MonsterAlert`:** draws the eye tell from the
   per-character attribute the monster publishes. Purely presentational — the
   hunt is unaffected if it is removed.
+- **monster-mutations.md:** the vote pool this hunt installs from. Passive
+  mutations change this document's hunt directly (Overclocked Legs adds the
+  chase-and-vent cycle to the think loop; Static Hide degrades flashlights),
+  and the chamber-only attacks (Tar Glands, Iron Lung) are implemented in
+  `ChamberMonsterServer` alongside the original three.
 - **Future dependents:** difficulty escalation pass; sound pass.
 
 ## 7. Tuning Knobs

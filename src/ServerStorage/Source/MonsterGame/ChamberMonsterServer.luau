@@ -26,6 +26,21 @@
 	MonsterAlertMode value, absent when unaware) so every client can draw the
 	eye tell over the players it can see — attributes replicate on change, so
 	the whole tell costs no remotes.
+	Tar Glands spits sprint-locking floor patches (TarPatchServer) and Iron Lung
+	screams the instant it acquires a target — draining breath and slamming the
+	doors around it (IronLungRules) — instead of costing Integrity.
+
+	Relay Hunger lets it undo the group's work: standing unwatched at a relay they
+	already pressed, it drains the relay back to red (RelayHungerRules) and fires
+	`relayDrained` for ChamberServer to do the bookkeeping. Third Eye adds a
+	second, detached senser (ThirdEyeRig) patrolling a different room — whatever
+	the eye perceives, this body chases.
+
+	Passive mutations change the hunt itself rather than firing anything:
+	Overclocked Legs makes the chase faster than a sprint but forces a
+	standing vent when its heat budget runs out (OverclockRules); Static Hide
+	is rendered entirely client-side and needs nothing here.
+
 	Mutation attacks fire only while chasing — the laser wedge sweep, rocket
 	dash lane, and bomb marker all ride the existing MutationTelegraph
 	payloads so AttackVisualsClient renders them unchanged; an attack lock
@@ -48,11 +63,19 @@ local HitCause = require(ReplicatedStorage.Source.MonsterGame.HitCause)
 local MonsterAlertMode = require(ReplicatedStorage.Source.MonsterGame.MonsterAlertMode)
 local MonsterSenses = require(ReplicatedStorage.Source.MonsterGame.MonsterSenses)
 local MutationId = require(ReplicatedStorage.Source.MonsterGame.MutationId)
+local IronLungRules = require(ReplicatedStorage.Source.MonsterGame.IronLungRules)
+local OverclockRules = require(ReplicatedStorage.Source.MonsterGame.OverclockRules)
+local RelayHungerRules = require(ReplicatedStorage.Source.MonsterGame.RelayHungerRules)
+local Signal = require(ReplicatedStorage.Source.Signal)
 local Network = require(ReplicatedStorage.Source.Network)
+local SoundManager = require(ReplicatedStorage.Source.SoundManager)
 local Attribute = require(ReplicatedStorage.Source.SharedConstants.Attribute)
+local SoundName = require(ReplicatedStorage.Source.SharedConstants.SoundName)
 local ChamberBuilder = require(ServerStorage.Source.MonsterGame.ChamberBuilder)
 local MonsterRig = require(ServerStorage.Source.MonsterGame.MonsterRig)
 local PlayerStateServer = require(ServerStorage.Source.MonsterGame.PlayerStateServer)
+local TarPatchServer = require(ServerStorage.Source.MonsterGame.TarPatchServer)
+local ThirdEyeRig = require(ServerStorage.Source.MonsterGame.ThirdEyeRig)
 
 local TICK_SECONDS = 0.1 -- think loop: perception, repath, attacks, doors, contact
 local WAYPOINT_REACHED_STUDS = 1
@@ -60,6 +83,10 @@ local LASER_HALF_WIDTH_DEGREES = 14
 local LASER_SAMPLE_SECONDS = 0.05
 local DASH_SAMPLE_SECONDS = 0.03
 local BOMB_HATCH_SHOW_SECONDS = 0.5
+local TAR_FLOOR_OFFSET_STUDS = 0.2 -- patches sit just above the floor plane
+local IRON_LUNG_FLARE_SECONDS = 0.8 -- how long the throat sac stays lit after a scream
+local EYE_WAYPOINT_REACHED_STUDS = 2 -- tighter than the eye's room arrival radius
+local TAR_RANDOM = Random.new() -- which players get tarred; unseeded so runs never repeat
 
 local ChamberMonsterServer = {}
 ChamberMonsterServer._plan = nil :: ChamberPlanner.ChamberPlan?
@@ -73,6 +100,27 @@ ChamberMonsterServer._path = {} :: { ChamberNav.Cell }
 ChamberMonsterServer._pathIndex = 1
 ChamberMonsterServer._yaw = 0
 ChamberMonsterServer._heartbeat = nil :: RBXScriptConnection?
+-- Looped breathing parented to the rig for the length of a hunt, so the
+-- monster is audible through walls before it is visible. Owned here because
+-- release()/stop() bracket the hunt exactly.
+ChamberMonsterServer._breathSound = nil :: Sound?
+
+-- Relay Hunger's drain (RelayHungerRules) fires this with the RelayHandle it
+-- finished draining. ChamberServer owns the tally and the un-press, so the brain
+-- never edits relay progress itself.
+ChamberMonsterServer.relayDrained = Signal.new() :: Signal.ClassType
+ChamberMonsterServer._relayHunger = RelayHungerRules.newState()
+ChamberMonsterServer._drainingRelayIndex = nil :: number?
+
+-- Third Eye's own patrol: its route is independent of the body's.
+ChamberMonsterServer._eyePath = {} :: { ChamberNav.Cell }
+ChamberMonsterServer._eyePathIndex = 1
+ChamberMonsterServer._eyeRoomId = nil :: number?
+ChamberMonsterServer._eyeRepathClock = 0
+
+-- Overclocked Legs' chase-and-vent cycle (OverclockRules). Inert unless that
+-- mutation is installed; while venting the monster neither moves nor attacks.
+ChamberMonsterServer._overclock = OverclockRules.newState()
 
 -- Alert state (MonsterSenses) and the goal that follows from it.
 ChamberMonsterServer._alert = MonsterSenses.newState()
@@ -113,12 +161,27 @@ local function isChasing(): boolean
 	return ChamberMonsterServer._alert.mode == MonsterAlertMode.Chase
 end
 
+local function isVenting(): boolean
+	return ChamberMonsterServer._overclock.isVenting
+end
+
 local function currentWalkSpeed(): number
+	if isVenting() then
+		return 0 -- Overclocked Legs: stopped dead until it has cooled
+	end
+
 	local speed = GameConfig.Monster.WalkSpeedStuds
 	if hasMutation(MutationId.RocketLegs) then
 		speed *= GameConfig.Monster.RocketSpeedMultiplier
 	end
-	if not isChasing() then
+	if isChasing() then
+		-- Speed sources never stack: the fastest single one wins, so
+		-- Overclocked Legs replaces the Rocket Legs multiplier rather than
+		-- compounding with it into something unreadable.
+		if hasMutation(MutationId.OverclockedLegs) then
+			speed = math.max(speed, GameConfig.OverclockedLegs.ChaseSpeedStuds)
+		end
+	else
 		-- Searching, not hunting: it prowls instead of charging.
 		speed *= GameConfig.Monster.PatrolSpeedMultiplier
 	end
@@ -138,10 +201,14 @@ end
 --- (MonsterSenses.canSense), plus the nearest of them — the one it chases.
 --- The full list drives the per-character alert attribute: anyone it can see
 --- is told so, not just its current target.
+-- Everyone this senser perceives right now, plus the nearest of them.
+-- `senseConfig` is whose eyes are asking: nil for the body (GameConfig.Monster),
+-- GameConfig.ThirdEye for the detached eye.
 local function collectSensedPlayers(
 	plan: ChamberPlanner.ChamberPlan,
 	fromPosition: Vector3,
-	lookDirection: Vector3
+	lookDirection: Vector3,
+	senseConfig: MonsterSenses.SenseConfigType?
 ): ({ Player }, Player?, BasePart?)
 	local sensed: { Player } = {}
 	local bestPlayer: Player? = nil
@@ -155,7 +222,8 @@ local function collectSensedPlayers(
 				fromPosition,
 				lookDirection,
 				root.Position,
-				hasGridLineOfSight(plan, fromPosition, root.Position)
+				hasGridLineOfSight(plan, fromPosition, root.Position),
+				senseConfig
 			)
 		then
 			table.insert(sensed, player)
@@ -273,6 +341,96 @@ local function patrolRoomIds(): { number }
 	return roomIds
 end
 
+--- How many relays are green, and how many the chamber has.
+local function countPressedRelays(): (number, number)
+	local handles = ChamberMonsterServer._handles
+	if not handles then
+		return 0, 0
+	end
+	local pressed = 0
+	for _, relay in handles.relays do
+		if relay.isPressed then
+			pressed += 1
+		end
+	end
+	return pressed, #handles.relays
+end
+
+--- Relay Hunger: may it undo anything at all right now?
+local function canDrainRelays(): boolean
+	if not hasMutation(MutationId.RelayHunger) then
+		return false
+	end
+	local pressed, total = countPressedRelays()
+	return RelayHungerRules.canDrain(ChamberMonsterServer._relayHunger, pressed, total)
+end
+
+--- The nearest pressed relay, and its index. Used both as a patrol goal and as
+--- the "is it standing at one" test (with a radius).
+local function findNearestPressedRelay(fromPosition: Vector3): (number?, Vector3?)
+	local handles = ChamberMonsterServer._handles
+	if not handles then
+		return nil, nil
+	end
+
+	local bestIndex: number? = nil
+	local bestPosition: Vector3? = nil
+	local bestDistance = math.huge
+	for index, relay in handles.relays do
+		if relay.isPressed then
+			local relayPosition = relay.button.Position
+			local distance = flatDistance(fromPosition, relayPosition)
+			if distance < bestDistance then
+				bestDistance = distance
+				bestIndex = index
+				bestPosition = relayPosition
+			end
+		end
+	end
+	return bestIndex, bestPosition
+end
+
+--- Any player with grid line of sight to `position` is watching. Distance is
+--- deliberately not part of this: if you can see it down a corridor, your work
+--- is safe, which is what makes "keep an eye on it" a real counterplay.
+local function isWatchedByAnyPlayer(plan: ChamberPlanner.ChamberPlan, position: Vector3): boolean
+	for _, player in PlayerStateServer.getActivePlayers() do
+		local root = getCharacterRoot(player)
+		if root and hasGridLineOfSight(plan, position, root.Position) then
+			return true
+		end
+	end
+	return false
+end
+
+--- Moves the amber warning light to whichever relay is being drained (nil for
+--- none), so the tell always matches the state exactly.
+local function setDrainWarning(relayIndex: number?)
+	if ChamberMonsterServer._drainingRelayIndex == relayIndex then
+		return
+	end
+
+	local handles = ChamberMonsterServer._handles
+	local previousIndex = ChamberMonsterServer._drainingRelayIndex
+	ChamberMonsterServer._drainingRelayIndex = relayIndex
+	if not handles then
+		return
+	end
+
+	if previousIndex then
+		local previous = handles.relays[previousIndex]
+		if previous then
+			ChamberBuilder.setRelayDraining(previous, false)
+		end
+	end
+	if relayIndex then
+		local relay = handles.relays[relayIndex]
+		if relay then
+			ChamberBuilder.setRelayDraining(relay, true)
+		end
+	end
+end
+
 --- Picks the next patrol room: nearest one not yet visited this circuit, so
 --- the walk between relays is short and the circuit still covers every room.
 --- Restarts the circuit once every candidate has been visited.
@@ -311,6 +469,52 @@ local function chooseNextPatrolRoom(fromPosition: Vector3): number?
 		end
 	end
 	return bestRoomId
+end
+
+--- Third Eye: a room for the eye to watch that the body is not already heading
+--- for — the farthest such room, so the pair covers the chamber between them.
+--- Falls back to sharing the body's room when that is all there is.
+local function chooseEyeRoom(): number?
+	local plan = ChamberMonsterServer._plan
+	if not plan then
+		return nil
+	end
+	local candidates = patrolRoomIds()
+	if #candidates == 0 then
+		return nil
+	end
+
+	local bodyPosition = MonsterRig.getPosition()
+	local bodyRoomId = ChamberMonsterServer._patrolRoomId
+	local bestRoomId: number? = nil
+	local bestDistance = -1
+	for _, roomId in candidates do
+		if roomId ~= bodyRoomId then
+			local distance = flatDistance(bodyPosition, roomCenterPosition(plan, roomId))
+			if distance > bestDistance then
+				bestDistance = distance
+				bestRoomId = roomId
+			end
+		end
+	end
+	return bestRoomId or candidates[1]
+end
+
+-- Rebuilds the eye's own BFS path. Same grid as the body, so the eye can only
+-- go where a walker could — its line of sight obeys the same walls.
+local function repathEye(plan: ChamberPlanner.ChamberPlan, fromPosition: Vector3, goalPosition: Vector3): boolean
+	local rawPath = ChamberNav.findPath(
+		plan.walkable,
+		plan.gridCells,
+		ChamberBuilder.worldToCell(plan, fromPosition),
+		ChamberBuilder.worldToCell(plan, goalPosition)
+	)
+	if not rawPath then
+		return false
+	end
+	ChamberMonsterServer._eyePath = ChamberNav.smoothPath(plan.walkable, plan.gridCells, rawPath)
+	ChamberMonsterServer._eyePathIndex = math.min(2, #ChamberMonsterServer._eyePath)
+	return true
 end
 
 -- Opens every closed door the monster has reached; nowhere is safe from it.
@@ -362,6 +566,94 @@ local function dropBombAsync()
 			if playerRoot and flatDistance(playerRoot.Position, markerPosition) <= GameConfig.BombBelly.MarkerRadiusStuds then
 				PlayerStateServer.applyHit(player, HitCause.BombBelly, markerPosition)
 			end
+		end
+	end
+end
+
+-- Tar Glands: the glands swell, then a patch lands on the floor each of up to
+-- PatchCount players is standing on. Patches cost no Integrity; they take
+-- sprint (TarRules, applied client-side). Placement never follows a player.
+local function dropTarAsync()
+	local config = GameConfig.TarGlands
+
+	MonsterRig.setTarGlandsSwollen(true)
+	task.wait(config.AnticipationSeconds)
+	MonsterRig.setTarGlandsSwollen(false)
+
+	if not ChamberMonsterServer._hunting then
+		return
+	end
+
+	local floorY = MonsterRig.getRootPart().Position.Y + TAR_FLOOR_OFFSET_STUDS
+	local activePlayers = PlayerStateServer.getActivePlayers()
+	local patchCount = if #activePlayers <= 1 then config.SoloPatchCount else config.GroupPatchCount
+
+	-- Shuffled so a two-patch drop does not always pick the same two players.
+	local candidates = table.clone(activePlayers)
+	for index = #candidates, 2, -1 do
+		local swapIndex = TAR_RANDOM:NextInteger(1, index)
+		candidates[index], candidates[swapIndex] = candidates[swapIndex], candidates[index]
+	end
+
+	local placed: { Vector3 } = {}
+	for _, player in candidates do
+		if #placed >= patchCount then
+			break
+		end
+		local playerRoot = getCharacterRoot(player)
+		if playerRoot then
+			local position = Vector3.new(playerRoot.Position.X, floorY, playerRoot.Position.Z)
+			-- Keep pools apart so the way out of one stays readable.
+			local isTooClose = false
+			for _, existing in placed do
+				if flatDistance(existing, position) < config.PatchMinSeparationStuds then
+					isTooClose = true
+					break
+				end
+			end
+			if not isTooClose then
+				table.insert(placed, position)
+				TarPatchServer.spawn(position)
+			end
+		end
+	end
+end
+
+-- Iron Lung: acquiring a target IS the attack. Nothing to dodge — the group
+-- loses breath (each client drains its own bar from the remote) and every open
+-- door nearby slams, except any a player is standing in. Never yields, so it
+-- can fire straight from the alert transition without holding the attack lock.
+local function scream(position: Vector3)
+	Network.fireAllClients(Network.RemoteEvents.MonsterScream, {
+		mutationId = MutationId.IronLung,
+		originPosition = position,
+		radiusStuds = GameConfig.IronLung.ScreamRadiusStuds,
+		drainFraction = GameConfig.IronLung.StaminaDrainFraction,
+		startedAtServerTime = Workspace:GetServerTimeNow(),
+	} :: GameTypes.ScreamType)
+
+	MonsterRig.setLungFlare(true)
+	task.delay(IRON_LUNG_FLARE_SECONDS, function()
+		MonsterRig.setLungFlare(false)
+	end)
+
+	local handles = ChamberMonsterServer._handles
+	if not handles then
+		return
+	end
+
+	local playerPositions: { Vector3 } = {}
+	for _, player in PlayerStateServer.getActivePlayers() do
+		local playerRoot = getCharacterRoot(player)
+		if playerRoot then
+			table.insert(playerPositions, playerRoot.Position)
+		end
+	end
+
+	for _, door in handles.doors do
+		local isClosed = door.openProgress <= 0
+		if IronLungRules.shouldSlamDoor(door.part.Position, position, isClosed, playerPositions) then
+			ChamberBuilder.slamDoor(door)
 		end
 	end
 end
@@ -487,7 +779,7 @@ end
 -- active at a time (contact damage stays live throughout). Only ever called
 -- while chasing: a patrolling monster does not fire at what it cannot see.
 local function tryAttacks(plan: ChamberPlanner.ChamberPlan, targetRoot: BasePart)
-	if ChamberMonsterServer._attackBusy then
+	if ChamberMonsterServer._attackBusy or isVenting() then
 		return
 	end
 	local now = os.clock()
@@ -524,6 +816,14 @@ local function tryAttacks(plan: ChamberPlanner.ChamberPlan, targetRoot: BasePart
 	then
 		cooldowns.Laser = now + GameConfig.Monster.LaserCooldownSeconds
 		runLocked(fireLaserAsync, targetRoot.Position)
+	elseif
+		hasMutation(MutationId.TarGlands)
+		and now >= (cooldowns.Tar or 0)
+		and sighted
+		and distance <= GameConfig.Monster.TarRangeStuds
+	then
+		cooldowns.Tar = now + GameConfig.Monster.TarIntervalSeconds
+		runLocked(dropTarAsync, targetRoot.Position)
 	elseif hasMutation(MutationId.BombBelly) and now >= (cooldowns.Bomb or 0) then
 		cooldowns.Bomb = now + GameConfig.Monster.BombIntervalSeconds
 		runLocked(dropBombAsync, targetRoot.Position)
@@ -540,6 +840,19 @@ function ChamberMonsterServer.placeDormant(plan: ChamberPlanner.ChamberPlan, han
 	ChamberMonsterServer._attackBusy = false
 	ChamberMonsterServer._forceRepath = false
 	ChamberMonsterServer._cooldownUntil = {}
+	ChamberMonsterServer._overclock = OverclockRules.newState()
+	-- Relay Hunger's drain cap is per chamber; both entry points into a chamber
+	-- (placeDormant, release) reset it.
+	ChamberMonsterServer._relayHunger = RelayHungerRules.newState()
+	ChamberMonsterServer._drainingRelayIndex = nil
+	ChamberMonsterServer._eyeRoomId = nil
+	ChamberMonsterServer._eyePath = {}
+	ChamberMonsterServer._eyePathIndex = 1
+	ThirdEyeRig.destroy()
+	MonsterRig.setVenting(false)
+	MonsterRig.setTarGlandsSwollen(false)
+	MonsterRig.setLungFlare(false)
+	TarPatchServer.clear()
 	ChamberMonsterServer._alert = MonsterSenses.newState()
 	ChamberMonsterServer._goalPosition = nil
 	ChamberMonsterServer._lastKnownPosition = nil
@@ -574,11 +887,36 @@ local function stepScan(deltaSeconds: number)
 	root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, ChamberMonsterServer._yaw, 0)
 end
 
+-- Third Eye: glide the detached eye along its own path. Deliberately outside the
+-- body's movement lock — the eye keeps watching while the body is mid-attack or
+-- venting, which is the whole point of having it.
+local function stepEye(deltaSeconds: number)
+	local plan = ChamberMonsterServer._plan
+	if not plan or not ThirdEyeRig.isBuilt() then
+		return
+	end
+
+	local path = ChamberMonsterServer._eyePath
+	if ChamberMonsterServer._eyePathIndex > #path then
+		return
+	end
+
+	local waypoint = ChamberBuilder.cellToWorld(plan, path[ChamberMonsterServer._eyePathIndex])
+	if ThirdEyeRig.stepTowards(waypoint, deltaSeconds) <= EYE_WAYPOINT_REACHED_STUDS then
+		ChamberMonsterServer._eyePathIndex += 1
+	end
+end
+
 -- Per-frame glide along the smoothed path: the position tracks the path
 -- exactly (no wall clipping) while the heading lerps toward the walk
 -- direction at TurnSpeed, so corners read as turns instead of snaps.
 local function stepMovement(deltaSeconds: number)
 	if ChamberMonsterServer._movementLocked then
+		return
+	end
+	if isVenting() then
+		-- Venting is a full stop: it does not even turn while it cools, so the
+		-- window is unmistakable from any angle.
 		return
 	end
 	if os.clock() < ChamberMonsterServer._scanUntilClock then
@@ -638,8 +976,22 @@ function ChamberMonsterServer.release()
 		return
 	end
 	ChamberMonsterServer._hunting = true
+	ChamberMonsterServer._breathSound = SoundManager:PlayLocalLoop(SoundName.MonsterBreathLoop, MonsterRig.getRootPart())
 	ChamberMonsterServer._path = {}
 	ChamberMonsterServer._pathIndex = 1
+	ChamberMonsterServer._overclock = OverclockRules.newState()
+	-- Relay Hunger's drain cap is per chamber; both entry points into a chamber
+	-- (placeDormant, release) reset it.
+	ChamberMonsterServer._relayHunger = RelayHungerRules.newState()
+	ChamberMonsterServer._drainingRelayIndex = nil
+	ChamberMonsterServer._eyeRoomId = nil
+	ChamberMonsterServer._eyePath = {}
+	ChamberMonsterServer._eyePathIndex = 1
+	ThirdEyeRig.destroy()
+	MonsterRig.setVenting(false)
+	MonsterRig.setTarGlandsSwollen(false)
+	MonsterRig.setLungFlare(false)
+	TarPatchServer.clear()
 	ChamberMonsterServer._alert = MonsterSenses.newState()
 	ChamberMonsterServer._goalPosition = nil
 	ChamberMonsterServer._lastKnownPosition = nil
@@ -652,7 +1004,18 @@ function ChamberMonsterServer.release()
 	local look = MonsterRig.getRootPart().CFrame.LookVector
 	ChamberMonsterServer._yaw = math.atan2(-look.X, -look.Z)
 
-	ChamberMonsterServer._heartbeat = RunService.Heartbeat:Connect(stepMovement)
+	-- Third Eye: it detaches from the body at wake and flies off to whichever
+	-- room the body is not covering, so players see where it came from.
+	if hasMutation(MutationId.ThirdEye) then
+		ThirdEyeRig.build(MonsterRig.getPosition(), look)
+	end
+
+	ChamberMonsterServer._heartbeat = RunService.Heartbeat:Connect(function(deltaSeconds: number)
+		-- The eye first: it must keep moving even on the frames the body is
+		-- locked (attacking) or frozen (venting).
+		stepEye(deltaSeconds)
+		stepMovement(deltaSeconds)
+	end)
 
 	task.spawn(function()
 		local lastRepathClock = 0
@@ -682,6 +1045,36 @@ function ChamberMonsterServer.release()
 				end
 			end
 
+			-- 1b. Third Eye: whatever the detached eye perceives, this body
+			-- chases. The eye never chases itself — it only reports.
+			if ThirdEyeRig.isBuilt() then
+				local eyePosition = ThirdEyeRig.getPosition()
+				if eyePosition then
+					local eyeSensed, eyePlayer, eyeRoot = collectSensedPlayers(
+						plan,
+						eyePosition,
+						ThirdEyeRig.getLookDirection(),
+						GameConfig.ThirdEye
+					)
+					ThirdEyeRig.setAlerted(#eyeSensed > 0)
+
+					if eyeRoot then
+						ChamberMonsterServer._lastKnownPosition = eyeRoot.Position
+						-- The body's own eyes win when it has someone; otherwise
+						-- it takes the eye's target and comes running blind.
+						if not targetRoot then
+							targetPlayer = eyePlayer
+							targetRoot = eyeRoot
+						end
+						for _, player in eyeSensed do
+							if table.find(sensedPlayers, player) == nil then
+								table.insert(sensedPlayers, player)
+							end
+						end
+					end
+				end
+			end
+
 			-- 2. Advance the alert state machine.
 			local lastKnown = ChamberMonsterServer._lastKnownPosition
 			local reachedLastKnown = lastKnown ~= nil
@@ -696,6 +1089,21 @@ function ChamberMonsterServer.release()
 			if mode ~= previousMode then
 				ChamberMonsterServer._forceRepath = true
 				ChamberMonsterServer._scanUntilClock = 0
+				-- One stinger per transition, positional so distance and walls
+				-- tell you how much trouble you are in.
+				if mode == MonsterAlertMode.Chase then
+					SoundManager:PlayLocalSound(SoundName.MonsterChase, root)
+					-- Iron Lung screams on acquiring a target, on its own
+					-- cooldown so a monster losing and re-finding you across a
+					-- doorway cannot scream every other second.
+					if hasMutation(MutationId.IronLung) and now >= (ChamberMonsterServer._cooldownUntil.Scream or 0) then
+						ChamberMonsterServer._cooldownUntil.Scream = now
+							+ GameConfig.Monster.ScreamCooldownSeconds
+						scream(position)
+					end
+				elseif mode == MonsterAlertMode.Investigate then
+					SoundManager:PlayLocalSound(SoundName.MonsterGrowl, root)
+				end
 				if mode == MonsterAlertMode.Patrol then
 					-- Give up here: one last sweep of the cone before walking
 					-- off, so hugging a corner five studs away is not a free
@@ -711,6 +1119,63 @@ function ChamberMonsterServer.release()
 				end
 			end
 
+			-- 2b. Overclocked Legs: chasing burns its heat budget; running out
+			-- forces a standing vent (no movement, no attacks) that players
+			-- can hear and see from another room.
+			if hasMutation(MutationId.OverclockedLegs) then
+				local wasVenting = ChamberMonsterServer._overclock.isVenting
+				ChamberMonsterServer._overclock = OverclockRules.step(
+					ChamberMonsterServer._overclock,
+					deltaSeconds,
+					mode == MonsterAlertMode.Chase
+				)
+				if ChamberMonsterServer._overclock.isVenting ~= wasVenting then
+					local venting = ChamberMonsterServer._overclock.isVenting
+					MonsterRig.setVenting(venting)
+					if venting then
+						SoundManager:PlayLocalSound(SoundName.MonsterGrowl, root)
+					else
+						-- Whatever it was chasing has moved on by now.
+						ChamberMonsterServer._forceRepath = true
+					end
+				end
+			end
+
+			-- 2c. Relay Hunger: while prowling, standing unwatched at a relay the
+			-- group already pressed works it back to red. Chasing and
+			-- investigating take priority — it only undoes work when it has
+			-- nobody to hunt.
+			if hasMutation(MutationId.RelayHunger) then
+				local relayIndex: number? = nil
+				if mode == MonsterAlertMode.Patrol and canDrainRelays() then
+					local nearestIndex, nearestPosition = findNearestPressedRelay(position)
+					if
+						nearestIndex
+						and nearestPosition
+						and flatDistance(position, nearestPosition) <= GameConfig.RelayHunger.DrainRadiusStuds
+					then
+						relayIndex = nearestIndex
+					end
+				end
+
+				local isWatched = relayIndex ~= nil and isWatchedByAnyPlayer(plan, position)
+				local nextHunger, didDrain =
+					RelayHungerRules.step(ChamberMonsterServer._relayHunger, deltaSeconds, relayIndex, isWatched)
+				ChamberMonsterServer._relayHunger = nextHunger
+				-- Amber only while it is actually making progress.
+				setDrainWarning(if isWatched then nil else nextHunger.relayIndex)
+
+				if didDrain and relayIndex then
+					local handles = ChamberMonsterServer._handles
+					local drainedRelay = handles and handles.relays[relayIndex]
+					if drainedRelay then
+						setDrainWarning(nil)
+						-- ChamberServer owns the tally and the un-press.
+						ChamberMonsterServer.relayDrained:Fire(drainedRelay)
+					end
+				end
+			end
+
 			-- 3. Decide where it is walking.
 			local goalPosition: Vector3? = nil
 			if mode == MonsterAlertMode.Chase and targetRoot then
@@ -718,6 +1183,20 @@ function ChamberMonsterServer.release()
 			elseif mode == MonsterAlertMode.Investigate then
 				goalPosition = ChamberMonsterServer._lastKnownPosition
 			elseif mode == MonsterAlertMode.Patrol and now >= ChamberMonsterServer._scanUntilClock then
+				-- Relay Hunger: guarding what the group already did beats
+				-- guarding what they have not, so a drainable relay outranks the
+				-- patrol circuit as a goal.
+				-- Written as a statement, not an if-expression: an if-expression
+				-- yields a single value and would silently drop the position.
+				local drainPosition: Vector3? = nil
+				if canDrainRelays() then
+					local _, nearestPosition = findNearestPressedRelay(position)
+					drainPosition = nearestPosition
+				end
+				if drainPosition then
+					goalPosition = Vector3.new(drainPosition.X, position.Y, drainPosition.Z)
+				end
+
 				local patrolRoomId = ChamberMonsterServer._patrolRoomId
 				if patrolRoomId and flatDistance(position, roomCenterPosition(plan, patrolRoomId))
 					<= GameConfig.Monster.PatrolArriveRadiusStuds
@@ -735,7 +1214,7 @@ function ChamberMonsterServer.release()
 					ChamberMonsterServer._patrolRoomId = patrolRoomId
 					ChamberMonsterServer._forceRepath = true
 				end
-				if patrolRoomId then
+				if patrolRoomId and not goalPosition then
 					goalPosition = roomCenterPosition(plan, patrolRoomId)
 				end
 			end
@@ -761,6 +1240,37 @@ function ChamberMonsterServer.release()
 							ChamberMonsterServer._patrolVisitedRoomIds[patrolRoomId] = true
 						end
 						ChamberMonsterServer._patrolRoomId = nil
+					end
+				end
+			end
+
+			-- 4b. Third Eye: pick a room to watch and path to it on its own
+			-- interval. It arrives, then moves on to the next room worth
+			-- watching, forever.
+			if ThirdEyeRig.isBuilt() then
+				local eyePosition = ThirdEyeRig.getPosition()
+				if eyePosition then
+					local eyeRoomId = ChamberMonsterServer._eyeRoomId
+					if
+						eyeRoomId
+						and flatDistance(eyePosition, roomCenterPosition(plan, eyeRoomId))
+							<= GameConfig.ThirdEye.ArriveRadiusStuds
+					then
+						eyeRoomId = nil -- arrived: somewhere else needs watching
+					end
+					if not eyeRoomId then
+						eyeRoomId = chooseEyeRoom()
+						ChamberMonsterServer._eyeRoomId = eyeRoomId
+						ChamberMonsterServer._eyeRepathClock = 0
+					end
+					if
+						eyeRoomId
+						and now - ChamberMonsterServer._eyeRepathClock >= GameConfig.ThirdEye.RepathSeconds
+					then
+						ChamberMonsterServer._eyeRepathClock = now
+						if not repathEye(plan, eyePosition, roomCenterPosition(plan, eyeRoomId)) then
+							ChamberMonsterServer._eyeRoomId = nil
+						end
 					end
 				end
 			end
@@ -791,6 +1301,8 @@ end
 --- run flow moves it next (next chamber or result containment).
 function ChamberMonsterServer.stop()
 	ChamberMonsterServer._hunting = false
+	SoundManager:StopLoop(ChamberMonsterServer._breathSound)
+	ChamberMonsterServer._breathSound = nil
 	ChamberMonsterServer._movementLocked = false
 	ChamberMonsterServer._attackBusy = false
 	if ChamberMonsterServer._heartbeat then
@@ -808,9 +1320,20 @@ function ChamberMonsterServer.stop()
 	ChamberMonsterServer._patrolVisitedRoomIds = {}
 	ChamberMonsterServer._scanUntilClock = 0
 	clearAlerts()
+	ChamberMonsterServer._overclock = OverclockRules.newState()
+	setDrainWarning(nil)
+	ChamberMonsterServer._relayHunger = RelayHungerRules.newState()
+	ChamberMonsterServer._eyePath = {}
+	ChamberMonsterServer._eyePathIndex = 1
+	ChamberMonsterServer._eyeRoomId = nil
+	ThirdEyeRig.destroy()
 	MonsterRig.setEyeCharge(false)
 	MonsterRig.setRocketFlames(false)
 	MonsterRig.setHatchOpen(false)
+	MonsterRig.setVenting(false)
+	MonsterRig.setTarGlandsSwollen(false)
+	MonsterRig.setLungFlare(false)
+	TarPatchServer.clear()
 end
 
 return ChamberMonsterServer
