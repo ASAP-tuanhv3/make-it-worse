@@ -71,6 +71,13 @@ relay flips the mood to "get out."
     handled from the next think tick by exactly the same code as a lost-sight
     search: it walks there, hunts the spot, and gives up on arrival or when the
     window closes. No fourth alert mode exists.
+  - **It rushes.** A called monster travels at `Relay.RushSpeedStuds = 20`,
+    not at its prowling pace — the same speed as a sprinting player, so
+    sprinting holds distance from an incoming rush but never gains any.
+    Stopping to hold a second relay, or running the stamina bar dry, is what
+    lets it arrive. The rush ends exactly when the call does: on arrival, on
+    the window closing, or on it actually seeing somebody — the rush closes
+    distance, the chase does the hunting.
   - **A live chase outranks the call.** If the monster is already chasing
     somebody it never hears the bell, and the relay keeps its call for later.
   - **One call per relay** (`Relay.SummonOncePerRelay`), so a hold abandoned at
@@ -260,6 +267,7 @@ All in `GameConfig.Chamber`. Safe ranges preserve generation validity.
 | `Relay.HoldSeconds` | 3.5 | 2–6 | How long you stand still and lit |
 | `Relay.SummonGraceSeconds` | 14 | 8–25 | How long it hunts the called spot (must exceed `Monster.LoseSightGraceSeconds`) |
 | `Relay.SummonOncePerRelay` | true | — | Whether a spent bell can be rung again |
+| `Relay.RushSpeedStuds` | 20 | 13–26 | How fast it answers (13 = no rush, 20 = ties sprint, >20 = unoutrunnable) |
 | `Relay.CallPulseHz` | 3.4 | 1–6 | Alarm beat of the tell |
 | `Relay.CallRingCount` | 3 | 1–5 | Rings in flight at once |
 | `Relay.CallRingPeriodSeconds` | 1.15 | 0.6–2 | Ring travel time |
@@ -296,28 +304,34 @@ Automated (TestEZ, blocking — `tests/unit/monstergame/`):
     through the normal `step` paths.
 11. `Relay.SummonGraceSeconds > Monster.LoseSightGraceSeconds`, so a called
     monster cannot give up before it finishes the walk.
+12. `MonsterSpeedRules.compute` returns `Relay.RushSpeedStuds` while rushing a
+    call, the chase speed the moment it is chasing (a rush never survives a
+    sighting), 0 while venting, and never compounds two speed mutations.
+13. `Relay.RushSpeedStuds == Stamina.SprintSpeedStuds`, the tie the rush is
+    balanced on.
 
 Manual (Studio playtest):
 
-12. From lobby ready-up, players teleport into the chamber entrance; doors
+14. From lobby ready-up, players teleport into the chamber entrance; doors
     open via prompt; all 5 relays can be found and powered; `RELAYS n/5`
     announcements appear; exit unlocks and opens on the 5th press; walking
     through the exit returns everyone to the lobby.
-13. Holding a relay takes ~3.5 s, lights it hot orange, raises the beacon and
+15. Holding a relay takes ~3.5 s, lights it hot orange, raises the beacon and
     the outward rings, climbs the drone, and makes the monster audibly answer.
     Releasing early drops progress to zero and shows `YOU RANG IT FOR NOTHING`.
-14. A player in another room can tell *which* room rang the bell from the
+16. A player in another room can tell *which* room rang the bell from the
     beacon and the drone alone, without looking at the HUD.
-15. After a hold, the monster visibly changes course toward that relay, and the
-    caller wears the amber search eye.
-16. Two consecutive runs produce visibly different chambers.
-17. Opening a door takes ~6 s from trigger to fully open, and the doorway is
+17. After a hold, the monster visibly changes course toward that relay at a
+    visibly urgent pace, and the caller wears the amber search eye. A player
+    sprinting away from the relay keeps its distance but does not shake it.
+18. Two consecutive runs produce visibly different chambers.
+19. Opening a door takes ~6 s from trigger to fully open, and the doorway is
     impassable for the whole slide.
-18. Over ~50 first opens, roughly 1 in 5 doors jams partway; a jammed door
+20. Over ~50 first opens, roughly 1 in 5 doors jams partway; a jammed door
     stays blocking, shows the "FORCE" prompt, and a second trigger always
     opens it fully. No door jams twice.
-19. A closed door fully blocks sight and movement; ceilings enclose the
+21. A closed door fully blocks sight and movement; ceilings enclose the
     chamber (no seeing over walls).
-20. Corridors read as corridors: walking one takes several seconds, the walls
+22. Corridors read as corridors: walking one takes several seconds, the walls
     are close enough to feel like a passage, and its ceiling lamps form a chain
     of pools rather than one lit patch with darkness at both ends.

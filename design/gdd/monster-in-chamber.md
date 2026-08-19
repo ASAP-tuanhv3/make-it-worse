@@ -93,8 +93,10 @@ funny: "YOU gave it Rocket Legs, now it outruns us."
   called there with the longer `Relay.SummonGraceSeconds` window
   (`MonsterSenses.lure` + `ChamberMonsterServer.summonTo`; full rules in
   [procedural-chamber](procedural-chamber.md)). A called monster breaks off a
-  patrol scan mid-turn, repaths immediately, and answers audibly so the room
-  can hear how far away it is. A live Chase outranks the call — it already has
+  patrol scan mid-turn, repaths immediately, answers audibly so the room can
+  hear how far away it is, and **rushes** at `Relay.RushSpeedStuds = 20`
+  instead of prowling — a tie with sprint speed, so sprinting holds distance
+  but never gains any. The rush ends with the call. A live Chase outranks the call — it already has
   somebody and never hears the bell. Re-sensing anyone at any point resumes Chase. The
   grace expiring, or arriving at the last known position and finding nobody,
   drops it back to Patrol from wherever it is standing (a called monster ends
@@ -253,6 +255,7 @@ All in `GameConfig.Monster`. Safe ranges keep the hunt outrunnable.
 | `PatrolPauseSeconds` | 1.2 | 0–3 | Scan beat on arriving at a patrol room |
 | `PatrolScanDegreesPerSecond` | 70 | 30–140 | How fast it sweeps its cone while scanning |
 | `Relay.SummonGraceSeconds` | 14 | 8–25 | How long a relay hold keeps it hunting that spot (must exceed `LoseSightGraceSeconds`) |
+| `Relay.RushSpeedStuds` | 20 | 13–26 | Speed while answering a call; ties `Stamina.SprintSpeedStuds` |
 | `LaserSightRangeStuds` | 44 | 24–60 | Laser threat range |
 | `LaserCooldownSeconds` | 7 | 5–12 | Laser frequency |
 | `RocketSpeedMultiplier` | 1.2 | 1.1–1.45 | Post-Rocket chase speed (default keeps 13 × 1.2 < 16) |

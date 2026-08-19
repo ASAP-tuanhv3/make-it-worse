@@ -62,6 +62,7 @@ local GameTypes = require(ReplicatedStorage.Source.MonsterGame.GameTypes)
 local HitCause = require(ReplicatedStorage.Source.MonsterGame.HitCause)
 local MonsterAlertMode = require(ReplicatedStorage.Source.MonsterGame.MonsterAlertMode)
 local MonsterSenses = require(ReplicatedStorage.Source.MonsterGame.MonsterSenses)
+local MonsterSpeedRules = require(ReplicatedStorage.Source.MonsterGame.MonsterSpeedRules)
 local MutationId = require(ReplicatedStorage.Source.MonsterGame.MutationId)
 local IronLungRules = require(ReplicatedStorage.Source.MonsterGame.IronLungRules)
 local OverclockRules = require(ReplicatedStorage.Source.MonsterGame.OverclockRules)
@@ -126,6 +127,10 @@ ChamberMonsterServer._overclock = OverclockRules.newState()
 ChamberMonsterServer._alert = MonsterSenses.newState()
 ChamberMonsterServer._goalPosition = nil :: Vector3?
 ChamberMonsterServer._lastKnownPosition = nil :: Vector3?
+-- True while it is crossing the map to answer a relay hold. Cleared the
+-- moment the call ends (arrival, window closing, or first sighting), which
+-- the think loop does off the alert mode.
+ChamberMonsterServer._isRushing = false
 ChamberMonsterServer._patrolRoomId = nil :: number?
 ChamberMonsterServer._patrolVisitedRoomIds = {} :: { [number]: boolean }
 ChamberMonsterServer._scanUntilClock = 0
@@ -165,27 +170,16 @@ local function isVenting(): boolean
 	return ChamberMonsterServer._overclock.isVenting
 end
 
+-- Precedence between vent / chase / rush / prowl lives in MonsterSpeedRules,
+-- which is pure and unit-tested; this only gathers the state it asks about.
 local function currentWalkSpeed(): number
-	if isVenting() then
-		return 0 -- Overclocked Legs: stopped dead until it has cooled
-	end
-
-	local speed = GameConfig.Monster.WalkSpeedStuds
-	if hasMutation(MutationId.RocketLegs) then
-		speed *= GameConfig.Monster.RocketSpeedMultiplier
-	end
-	if isChasing() then
-		-- Speed sources never stack: the fastest single one wins, so
-		-- Overclocked Legs replaces the Rocket Legs multiplier rather than
-		-- compounding with it into something unreadable.
-		if hasMutation(MutationId.OverclockedLegs) then
-			speed = math.max(speed, GameConfig.OverclockedLegs.ChaseSpeedStuds)
-		end
-	else
-		-- Searching, not hunting: it prowls instead of charging.
-		speed *= GameConfig.Monster.PatrolSpeedMultiplier
-	end
-	return speed
+	return MonsterSpeedRules.compute({
+		isVenting = isVenting(),
+		isChasing = isChasing(),
+		isRushingCall = ChamberMonsterServer._isRushing,
+		hasRocketLegs = hasMutation(MutationId.RocketLegs),
+		hasOverclockedLegs = hasMutation(MutationId.OverclockedLegs),
+	})
 end
 
 local function hasGridLineOfSight(plan: ChamberPlanner.ChamberPlan, fromPosition: Vector3, toPosition: Vector3): boolean
@@ -856,6 +850,7 @@ function ChamberMonsterServer.placeDormant(plan: ChamberPlanner.ChamberPlan, han
 	ChamberMonsterServer._alert = MonsterSenses.newState()
 	ChamberMonsterServer._goalPosition = nil
 	ChamberMonsterServer._lastKnownPosition = nil
+	ChamberMonsterServer._isRushing = false
 	ChamberMonsterServer._patrolRoomId = nil
 	ChamberMonsterServer._patrolVisitedRoomIds = {}
 	ChamberMonsterServer._scanUntilClock = 0
@@ -995,6 +990,7 @@ function ChamberMonsterServer.release()
 	ChamberMonsterServer._alert = MonsterSenses.newState()
 	ChamberMonsterServer._goalPosition = nil
 	ChamberMonsterServer._lastKnownPosition = nil
+	ChamberMonsterServer._isRushing = false
 	ChamberMonsterServer._patrolRoomId = nil
 	ChamberMonsterServer._patrolVisitedRoomIds = {}
 	ChamberMonsterServer._scanUntilClock = 0
@@ -1086,6 +1082,12 @@ function ChamberMonsterServer.release()
 				reachedLastKnown
 			)
 			local mode = ChamberMonsterServer._alert.mode
+			-- The rush lasts exactly as long as the call does: it ends on
+			-- arrival, on the window closing, and on it actually seeing
+			-- somebody. The rush closes distance; the chase does the hunting.
+			if mode ~= MonsterAlertMode.Investigate then
+				ChamberMonsterServer._isRushing = false
+			end
 			if mode ~= previousMode then
 				ChamberMonsterServer._forceRepath = true
 				ChamberMonsterServer._scanUntilClock = 0
@@ -1317,6 +1319,10 @@ function ChamberMonsterServer.summonTo(position: Vector3, caller: Player?): bool
 	ChamberMonsterServer._alert =
 		MonsterSenses.lure(ChamberMonsterServer._alert, GameConfig.Relay.SummonGraceSeconds)
 	ChamberMonsterServer._lastKnownPosition = position
+	-- It does not prowl to a call, it runs at it: Relay.RushSpeedStuds until
+	-- the call ends. Without this a called monster would inherit the patrol
+	-- multiplier and arrive slower than a walking player.
+	ChamberMonsterServer._isRushing = true
 	-- Drop whatever it was doing: break off a patrol scan mid-turn and repath
 	-- from here, so the answer to the call is immediate and visible.
 	ChamberMonsterServer._forceRepath = true
@@ -1361,6 +1367,7 @@ function ChamberMonsterServer.stop()
 	ChamberMonsterServer._alert = MonsterSenses.newState()
 	ChamberMonsterServer._goalPosition = nil
 	ChamberMonsterServer._lastKnownPosition = nil
+	ChamberMonsterServer._isRushing = false
 	ChamberMonsterServer._patrolRoomId = nil
 	ChamberMonsterServer._patrolVisitedRoomIds = {}
 	ChamberMonsterServer._scanUntilClock = 0

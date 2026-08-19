@@ -109,6 +109,13 @@ local GameConfig = {
 		-- go loses every bit of progress; it does not recall the monster.
 		SummonGraceSeconds = 14, -- how long it hunts the called spot before giving up; must exceed Monster.LoseSightGraceSeconds or it quits mid-walk; safe 8–25
 		SummonOncePerRelay = true, -- a failed hold cannot ring the same bell twice (only a call that actually landed counts)
+		-- Answering a call is the fastest it ever travels without a mutation.
+		-- Tied to Stamina.SprintSpeedStuds on purpose: a sprinting player can
+		-- hold distance from an incoming rush but never gain any, so stopping
+		-- to hold a second relay — or running the bar dry — is what lets it
+		-- arrive. It drops back the instant it actually sees somebody: the rush
+		-- closes distance, it does not do the hunting (MonsterSpeedRules).
+		RushSpeedStuds = 20, -- safe 13–26 (13 = no rush, 20 = sprint, above 20 = unoutrunnable)
 
 		-- The "you are calling it here" tell. Server-built and replicated, so
 		-- none of it costs a remote.
