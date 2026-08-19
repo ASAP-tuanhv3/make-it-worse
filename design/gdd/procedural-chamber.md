@@ -235,6 +235,13 @@ minutes with exploration, matching the medium-scale target.
   and exit-unlocked announcements.
 - **GameConfig / GameString** (existing): all tuning values and player-facing
   text live there.
+- **chamber-lockers.md** (dependent): hiding lockers are placed by
+  `ChamberPlanner` and are the ONLY feature that writes to `plan.walkable` —
+  each locker carves its cell to non-walkable so the monster paths around it and
+  cannot see through it (ADR-006). Anything here that assumed the raster is
+  read-only after generation, or that every cell inside a room rect is floor,
+  must account for that. `ChamberBuilder`'s wall pass excludes locker cells the
+  same way it excludes the exit alcove.
 - **monster-mutations.md** (dependent): two mutations reach into this system.
   Relay Hunger drains a pressed relay back to red (`ChamberBuilder.unpressRelay`,
   tally owned by `ChamberServer`), which is why `markRelayPressed` disables its

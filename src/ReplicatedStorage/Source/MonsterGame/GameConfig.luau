@@ -90,6 +90,12 @@ local GameConfig = {
 		WallHeightStuds = 14, -- room/corridor interior height; safe 10–20
 		HallHeightStuds = 24, -- hall interior height; safe 16–32
 		RelayCount = 5, -- relays to press before the exit unlocks; safe 3–8 (< room count)
+		-- Hiding lockers, recessed into room walls (design/gdd/chamber-lockers.md).
+		-- Spread away from each other AND from the relays, so a locker is
+		-- refuge between objectives rather than cover on top of one. Rooms
+		-- only: a corridor is 2 cells wide and the monster's torso is 7 studs.
+		-- A chamber short on rooms simply gets fewer.
+		LockerCount = 7, -- safe 4–10 (0 disables hiding entirely)
 		DoorOpenSeconds = 6, -- full interior door slide time; safe 3–8
 		DoorJamChance = 0.2, -- chance a door jams partway on its first open; safe 0–0.5
 		DoorJamProgressMin = 0.35, -- earliest jam point as a fraction of the slide
@@ -130,6 +136,39 @@ local GameConfig = {
 		CallRingThicknessStuds = 0.35,
 		CallDroneStartSpeed = 0.72, -- drone PlaybackSpeed at hold start, climbing to...
 		CallDroneEndSpeed = 1.65, -- ...this as the hold completes; safe 1.2–2.4
+	},
+
+	Locker = {
+		-- Hiding (design/gdd/chamber-lockers.md, ADR-006). A locker is the only
+		-- hard counter to a chase in the chamber, so it only works if it was
+		-- earned: concealment fails if the monster saw you get in, or if you
+		-- hid inside the area it is already searching.
+		EnterSeconds = 0.6, -- prompt hold to climb in — a commitment, not a tap; safe 0.3–1.5
+		PromptDistance = 8, -- prompt activation range, matching the relays
+		-- THE balance lever. Investigate hunts the spot where it lost you, and
+		-- every occupied locker this close to that spot is opened when it
+		-- arrives. Raise it and panic-hiding stops working at all; lower it and
+		-- diving into the nearest cabinet becomes the answer to every chase.
+		-- The intended counterplay is "break sight, THEN gain distance", so
+		-- this wants to be comfortably longer than a room is wide.
+		SearchRadiusStuds = 20, -- safe 8–40
+		-- Once a hide is compromised the monster is kept coming by re-luring it
+		-- every tick, so a locker it saw you enter from across the chamber does
+		-- not get forgotten mid-walk. Must exceed Monster.LoseSightGraceSeconds.
+		HuntGraceSeconds = 20, -- safe 12–30
+		ArriveRadiusStuds = 9, -- how close it must get before it starts working the door; safe 6–14
+		RattleSeconds = 2, -- the door shakes this long before the rip-out: your window to bail; safe 1–4
+		-- Geometry. The locker fills one carved grid cell (Chamber.CellStuds),
+		-- so DepthStuds must stay under it or the model pokes through the wall.
+		WidthStuds = 3.4,
+		HeightStuds = 8,
+		DepthStuds = 3.2,
+		SlitHeightStuds = 0.35, -- the vent slit you see out through; safe 0.2–0.8
+		RattleShakeStuds = 0.18, -- door travel per shake while it works at it; safe 0.05–0.4
+		RattleShakeHz = 9, -- shake rate; safe 4–16
+		-- The hiding player's camera sits here, behind the door, looking out.
+		CameraHeightStuds = 4.6,
+		CameraShakeStuds = 0.25, -- camera jolt during the rattle; safe 0–0.6
 	},
 
 	Lighting = {

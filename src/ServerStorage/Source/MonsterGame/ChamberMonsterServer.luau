@@ -73,6 +73,7 @@ local SoundManager = require(ReplicatedStorage.Source.SoundManager)
 local Attribute = require(ReplicatedStorage.Source.SharedConstants.Attribute)
 local SoundName = require(ReplicatedStorage.Source.SharedConstants.SoundName)
 local ChamberBuilder = require(ServerStorage.Source.MonsterGame.ChamberBuilder)
+local ChamberLockerServer = require(ServerStorage.Source.MonsterGame.ChamberLockerServer)
 local MonsterRig = require(ServerStorage.Source.MonsterGame.MonsterRig)
 local PlayerStateServer = require(ServerStorage.Source.MonsterGame.PlayerStateServer)
 local TarPatchServer = require(ServerStorage.Source.MonsterGame.TarPatchServer)
@@ -210,6 +211,11 @@ local function collectSensedPlayers(
 	local bestDistance = math.huge
 	for _, player in PlayerStateServer.getActivePlayers() do
 		local root = getCharacterRoot(player)
+		-- Concealed in a locker: invisible to the body AND to the Third Eye,
+		-- which reaches this same loop with its own senseConfig (ADR-006).
+		if PlayerStateServer.isHidden(player) then
+			root = nil
+		end
 		if
 			root
 			and MonsterSenses.canSense(
@@ -1178,6 +1184,27 @@ function ChamberMonsterServer.release()
 				end
 			end
 
+			-- 2d. Lockers. Tell the hiding rules what it can perceive, then let
+			-- them re-resolve every live hide (design/gdd/chamber-lockers.md).
+			-- A hide it has worked out comes back as a position, and it is
+			-- re-lured to that position every tick — so a locker it watched
+			-- somebody climb into is never forgotten halfway across the
+			-- chamber, the way an ordinary search can be.
+			ChamberLockerServer.setSensedPlayers(sensedPlayers)
+			local huntedPosition = ChamberMonsterServer._lastKnownPosition
+			local reachedHunted = huntedPosition ~= nil
+				and flatDistance(position, huntedPosition) <= GameConfig.Monster.PatrolArriveRadiusStuds
+			local compromisedLockerPosition =
+				ChamberLockerServer.stepHunt(position, mode, huntedPosition, reachedHunted)
+			-- A live chase outranks a locker: it already has somebody it can
+			-- see, and lure() would refuse anyway.
+			if compromisedLockerPosition and mode ~= MonsterAlertMode.Chase then
+				ChamberMonsterServer._lastKnownPosition = compromisedLockerPosition
+				ChamberMonsterServer._alert =
+					MonsterSenses.lure(ChamberMonsterServer._alert, GameConfig.Locker.HuntGraceSeconds)
+				mode = ChamberMonsterServer._alert.mode
+			end
+
 			-- 3. Decide where it is walking.
 			local goalPosition: Vector3? = nil
 			if mode == MonsterAlertMode.Chase and targetRoot then
@@ -1344,6 +1371,25 @@ function ChamberMonsterServer.summonTo(position: Vector3, caller: Player?): bool
 end
 
 --- The monster's current alert mode (Patrol / Investigate / Chase).
+--[[
+	What the monster is doing and where it is searching, for callers that must
+	resolve something against the hunt from outside the think loop — currently
+	ChamberServer, deciding whether a locker somebody just climbed into is
+	already compromised.
+
+	@return alert mode, the position it is investigating (nil if none), and
+	        whether it is standing at that position
+]]
+function ChamberMonsterServer.getHuntState(): (MonsterAlertMode.EnumType, Vector3?, boolean)
+	local huntedPosition = ChamberMonsterServer._lastKnownPosition
+	local isReached = false
+	if huntedPosition and ChamberMonsterServer._hunting then
+		isReached = flatDistance(MonsterRig.getPosition(), huntedPosition)
+			<= GameConfig.Monster.PatrolArriveRadiusStuds
+	end
+	return ChamberMonsterServer._alert.mode, huntedPosition, isReached
+end
+
 function ChamberMonsterServer.getAlertMode(): MonsterAlertMode.EnumType
 	return ChamberMonsterServer._alert.mode
 end

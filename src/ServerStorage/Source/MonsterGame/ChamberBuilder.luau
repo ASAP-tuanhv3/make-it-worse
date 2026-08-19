@@ -56,6 +56,9 @@ local DOOR_RANDOM = Random.new() -- jam rolls; unseeded so runs never repeat
 local DOOR_PROMPT_DISTANCE = 10
 local RELAY_CALL_DRONE_FADE_SECONDS = 0.35 -- downward slide when a hold is abandoned
 local RELAY_PROMPT_DISTANCE = 8
+local LOCKER_BODY_COLOR = Color3.fromRGB(58, 66, 62)
+local LOCKER_DOOR_COLOR = Color3.fromRGB(72, 82, 77)
+local LOCKER_SLIT_COLOR = Color3.fromRGB(12, 14, 14)
 
 export type DoorHandle = {
 	part: Part,
@@ -86,10 +89,29 @@ export type RelayHandle = {
 	callDrone: Sound?,
 }
 
+export type LockerHandle = {
+	index: number,
+	model: Model,
+	door: Part,
+	prompt: ProximityPrompt,
+	--- World position of the locker itself (what the monster walks to).
+	position: Vector3,
+	--- Where an occupant's camera sits, looking out through the slit.
+	cameraCFrame: CFrame,
+	--- Where an occupant's character is anchored, facing the door.
+	insideCFrame: CFrame,
+	--- Where an occupant is put down when they leave or are ripped out: the
+	--- walkable cell in front of the door, facing away from the wall.
+	exitCFrame: CFrame,
+	--- The door's shut pose, so the rattle can shake around it and settle back.
+	closedCFrame: CFrame,
+}
+
 export type ChamberHandles = {
 	folder: Folder,
 	doors: { DoorHandle },
 	relays: { RelayHandle },
+	lockers: { LockerHandle },
 	exitDoor: Part,
 	exitFrame: Part,
 	exitModel: Model,
@@ -392,6 +414,103 @@ local function buildRelay(
 	}
 end
 
+-- A hiding locker, recessed into the wall cell the planner carved for it
+-- (design/gdd/chamber-lockers.md, ADR-006). The cell is already non-walkable
+-- and excluded from the wall pass, so this fills a real alcove rather than
+-- sitting proud of a flat wall.
+local function buildLocker(
+	plan: ChamberPlanner.ChamberPlan,
+	locker: ChamberPlanner.Locker,
+	index: number,
+	parent: Instance
+): LockerHandle
+	local config = GameConfig.Locker
+	-- dir points INTO the wall, so -dir is the way the door faces.
+	local wallDir = Vector3.new(locker.dir.x, 0, locker.dir.y)
+	local faceDir = -wallDir
+	local cellPosition = cellCenter(plan, locker.cell.x, locker.cell.y)
+	local floorY = cellPosition.Y
+
+	local model = Instance.new("Model")
+	model.Name = ArenaObjectName.ChamberLockerModel
+	model.Parent = parent
+
+	-- Sits back in the alcove so the door is roughly flush with the wall line.
+	local bodyCenter = Vector3.new(cellPosition.X, floorY + config.HeightStuds / 2, cellPosition.Z)
+		+ wallDir * (plan.cellStuds - config.DepthStuds) / 2
+	local bodyFrame = CFrame.lookAt(bodyCenter, bodyCenter + faceDir)
+	local bodySize = Vector3.new(config.WidthStuds, config.HeightStuds, config.DepthStuds)
+
+	local shell = createPart({
+		name = "ChamberLockerShell",
+		size = bodySize,
+		cframe = bodyFrame,
+		color = LOCKER_BODY_COLOR,
+		material = Enum.Material.DiamondPlate,
+	}, model)
+	model.PrimaryPart = shell
+
+	-- The door is a thin plate on the front face. It is the part the rattle
+	-- shakes, so it gets its own closed pose to settle back to.
+	local doorThickness = 0.3
+	local closedCFrame = bodyFrame * CFrame.new(0, 0, (config.DepthStuds - doorThickness) / 2)
+	local door = createPart({
+		name = ArenaObjectName.ChamberLockerDoor,
+		size = Vector3.new(config.WidthStuds - 0.15, config.HeightStuds - 0.2, doorThickness),
+		cframe = closedCFrame,
+		color = LOCKER_DOOR_COLOR,
+		material = Enum.Material.Metal,
+	}, model)
+
+	-- The vent slit: what an occupant watches the room through, and the only
+	-- part of a locker that reads as occupiable from across a room.
+	createPart({
+		name = "ChamberLockerSlit",
+		size = Vector3.new(config.WidthStuds * 0.6, config.SlitHeightStuds, doorThickness + 0.12),
+		cframe = closedCFrame * CFrame.new(0, config.CameraHeightStuds - config.HeightStuds / 2, 0),
+		color = LOCKER_SLIT_COLOR,
+		material = Enum.Material.Slate,
+	}, model)
+
+	local prompt = Instance.new("ProximityPrompt")
+	prompt.ActionText = GameString.ChamberLockerPromptAction
+	prompt.ObjectText = GameString.ChamberLockerPromptObject
+	prompt.MaxActivationDistance = config.PromptDistance
+	prompt.RequiresLineOfSight = false
+	-- A commitment, not a tap: long enough that you cannot fall into a locker
+	-- by brushing past one while running for your life.
+	prompt.HoldDuration = config.EnterSeconds
+	prompt.Parent = door
+
+	-- Eyes at the slit, looking out of the alcove.
+	local cameraPosition = Vector3.new(bodyCenter.X, floorY + config.CameraHeightStuds, bodyCenter.Z)
+	local cameraCFrame = CFrame.lookAt(cameraPosition, cameraPosition + faceDir)
+
+	-- Standing inside, facing the door. The occupant's own client makes their
+	-- character invisible to themselves, so this only has to be somewhere the
+	-- body is fully enclosed.
+	local insidePosition = Vector3.new(bodyCenter.X, floorY + 3, bodyCenter.Z)
+	local insideCFrame = CFrame.lookAt(insidePosition, insidePosition + faceDir)
+
+	-- Put down in the walkable cell in front of the door, facing out. That cell
+	-- is guaranteed floor: the planner only carves a wall cell whose inward
+	-- neighbour is the room it belongs to.
+	local exitPosition = cellPosition + faceDir * plan.cellStuds + Vector3.new(0, 3, 0)
+	local exitCFrame = CFrame.lookAt(exitPosition, exitPosition + faceDir)
+
+	return {
+		index = index,
+		model = model,
+		door = door,
+		prompt = prompt,
+		position = Vector3.new(cellPosition.X, floorY, cellPosition.Z),
+		cameraCFrame = cameraCFrame,
+		insideCFrame = insideCFrame,
+		exitCFrame = exitCFrame,
+		closedCFrame = closedCFrame,
+	}
+end
+
 --- Build the chamber world from a plan. Returns handles for ChamberServer.
 function ChamberBuilder.build(plan: ChamberPlanner.ChamberPlan): ChamberHandles
 	assert(not ChamberBuilder._handles, "ChamberBuilder.build() called while a chamber exists")
@@ -423,6 +542,12 @@ function ChamberBuilder.build(plan: ChamberPlanner.ChamberPlan): ChamberHandles
 	end
 	for _, cell in alcoveCells do
 		solid[cell.y][cell.x] = false
+	end
+	-- Locker cells are carved wall (ADR-006). Excluding them here is what turns
+	-- the carve into an alcove instead of burying each locker inside a solid
+	-- block of merged wall.
+	for _, locker in plan.lockers do
+		solid[locker.cell.y][locker.cell.x] = false
 	end
 	for _, rect in mergeRects(solid, plan.gridCells) do
 		local center, size = rectCenterAndSize(plan, rect)
@@ -520,6 +645,12 @@ function ChamberBuilder.build(plan: ChamberPlanner.ChamberPlan): ChamberHandles
 	local relays: { RelayHandle } = {}
 	for index, relay in plan.relays do
 		table.insert(relays, buildRelay(plan, relay, index, folder))
+	end
+
+	-- Hiding lockers.
+	local lockers: { LockerHandle } = {}
+	for index, locker in plan.lockers do
+		table.insert(lockers, buildLocker(plan, locker, index, folder))
 	end
 
 	-- Exit door + alcove + status light + trigger. Door, frame, and light live
@@ -622,6 +753,7 @@ function ChamberBuilder.build(plan: ChamberPlanner.ChamberPlan): ChamberHandles
 		folder = folder,
 		doors = doors,
 		relays = relays,
+		lockers = lockers,
 		exitDoor = exitDoor,
 		exitFrame = exitFrame,
 		exitModel = exitModel,

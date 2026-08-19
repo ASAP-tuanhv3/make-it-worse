@@ -184,7 +184,11 @@ funny: "YOU gave it Rocket Legs, now it outruns us."
 - **Player hides and holds still:** hiding works — there is no hearing model
   and no omniscience. Break line of sight or stay outside the cone and the
   monster gives up after `LoseSightGraceSeconds`. Standing within
-  `ProximitySenseRadiusStuds` is not hiding, however close to a wall.
+  `ProximitySenseRadiusStuds` is not hiding, however close to a wall. Hiding
+  inside a *locker* is a separate, stronger thing — see `chamber-lockers.md`:
+  a concealed occupant is skipped by `collectSensedPlayers` entirely, so
+  neither range nor cone nor the Third Eye can reach them, and
+  `PlayerStateServer.applyHit` refuses every hit while they are inside.
 - **Two players sensed at once:** it chases the nearest sensed one; the
   other is free to press relays behind it. This is the intended team play.
   Both wear the eye, however — the tell reports what the monster can see, not
@@ -232,6 +236,12 @@ funny: "YOU gave it Rocket Legs, now it outruns us."
   chase-and-vent cycle to the think loop; Static Hide degrades flashlights),
   and the chamber-only attacks (Tar Glands, Iron Lung) are implemented in
   `ChamberMonsterServer` alongside the original three.
+- **chamber-lockers.md** (dependent): a concealed player is skipped inside
+  `collectSensedPlayers`, so both the body and the Third Eye lose them
+  entirely. Compromise is defined in terms of this document's `Investigate`
+  mode and last known position, and the monster is re-lured to a locker it has
+  worked out — so anything here that changes what `Investigate` means, or when
+  the last known position is cleared, changes when hiding works.
 - **Future dependents:** difficulty escalation pass; sound pass.
 
 ## 7. Tuning Knobs

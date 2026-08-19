@@ -23,6 +23,7 @@ export type EnumType =
 	| "MutationHit"
 	| "SetFlashlightOn"
 	| "MonsterScream"
+	| "RequestLeaveLocker"
 
 local RemoteEventName = {
 	PlayerDataLoaded = "PlayerDataLoaded" :: "PlayerDataLoaded",
@@ -36,6 +37,7 @@ local RemoteEventName = {
 	MutationHit = "MutationHit" :: "MutationHit", -- server -> all: a player lost Integrity (userId, cause, remaining)
 	SetFlashlightOn = "SetFlashlightOn" :: "SetFlashlightOn", -- client -> server: my flashlight is on/off (server republishes via a character attribute)
 	MonsterScream = "MonsterScream" :: "MonsterScream", -- server -> all: Iron Lung screamed (origin, radius, drain) — each client drains its own stamina
+	RequestLeaveLocker = "RequestLeaveLocker" :: "RequestLeaveLocker", -- client -> server: get me out of the locker I am hiding in (also the bail-out during a rattle)
 }
 
 return RemoteEventName

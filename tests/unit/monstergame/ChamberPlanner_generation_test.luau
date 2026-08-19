@@ -2,6 +2,11 @@
 -- Unit tests for the pure procedural chamber planner (design/gdd/procedural-chamber.md,
 -- ADR-003). The planner must be deterministic per seed, different across seeds,
 -- fully connected, and must place relays/exit per the GDD's placement rules.
+--
+-- Lockers (design/gdd/chamber-lockers.md, ADR-006) are the one feature that
+-- WRITES to the raster — each carves its cell to non-walkable — so they get the
+-- heaviest invariants here: the carve must never seal off part of the chamber,
+-- and must never eat a cell some other system already owns.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local ChamberPlanner = require(ReplicatedStorage:WaitForChild("Source").MonsterGame.ChamberPlanner)
@@ -223,6 +228,148 @@ return function()
 				expect(cell.x >= rect.x and cell.x < rect.x + rect.w).to.equal(true)
 				expect(cell.y >= rect.y and cell.y < rect.y + rect.h).to.equal(true)
 			end
+		end)
+	end)
+
+	describe("ChamberPlanner.generate locker placement", function()
+		it("test_chamberplanner_lockers_in_distinct_non_entrance_rooms", function()
+			-- Arrange / Act
+			local plan = ChamberPlanner.generate(7)
+
+			-- Assert: at most the configured count (a room-poor layout may get
+			-- fewer, which is allowed), one per room, never at the spawn.
+			expect(#plan.lockers <= GameConfig.Chamber.LockerCount).to.equal(true)
+			expect(#plan.lockers > 0).to.equal(true)
+			local seenRooms: { [number]: boolean } = {}
+			for _, locker in plan.lockers do
+				expect(locker.roomId == plan.entranceRoomId).to.equal(false)
+				expect(seenRooms[locker.roomId]).never.to.be.ok()
+				seenRooms[locker.roomId] = true
+				local rect = plan.rooms[locker.roomId].rect
+				expect(locker.cell.x >= rect.x and locker.cell.x < rect.x + rect.w).to.equal(true)
+				expect(locker.cell.y >= rect.y and locker.cell.y < rect.y + rect.h).to.equal(true)
+			end
+		end)
+
+		it("test_chamberplanner_locker_cells_are_carved_out_of_walkable", function()
+			for seed = SWEEP_BASE_SEED, SWEEP_BASE_SEED + SEED_SWEEP - 1 do
+				-- Arrange / Act
+				local plan = ChamberPlanner.generate(seed)
+
+				-- Assert: this is what makes the monster path around a locker
+				-- and stops it seeing through one (ADR-006 §1).
+				for _, locker in plan.lockers do
+					expect(plan.walkable[locker.cell.y][locker.cell.x]).to.equal(false)
+				end
+			end
+		end)
+
+		it("test_chamberplanner_locker_carve_never_disconnects_the_chamber", function()
+			for seed = SWEEP_BASE_SEED, SWEEP_BASE_SEED + SEED_SWEEP - 1 do
+				-- Arrange / Act
+				local plan = ChamberPlanner.generate(seed)
+
+				-- Act: independent BFS over the POST-carve raster
+				local distance = bfsFromSpawn(plan)
+
+				-- Assert: every remaining floor cell is still reachable. A carve
+				-- that would wall off a wing is supposed to be reverted, so a
+				-- failure here means a chamber shipped with an unreachable relay.
+				for y = 1, plan.gridCells do
+					for x = 1, plan.gridCells do
+						if plan.walkable[y][x] then
+							expect(distance[y][x] >= 0).to.equal(true)
+						end
+					end
+				end
+			end
+		end)
+
+		it("test_chamberplanner_lockers_back_onto_solid_wall", function()
+			for seed = SWEEP_BASE_SEED, SWEEP_BASE_SEED + SEED_SWEEP - 1 do
+				-- Arrange / Act
+				local plan = ChamberPlanner.generate(seed)
+
+				-- Assert: dir points INTO the wall, so the cell behind a locker
+				-- must be solid. A locker recessed into a doorway would seal the
+				-- room it belongs to.
+				for _, locker in plan.lockers do
+					local bx = locker.cell.x + locker.dir.x
+					local by = locker.cell.y + locker.dir.y
+					local isOutsideGrid = bx < 1 or bx > plan.gridCells or by < 1 or by > plan.gridCells
+					expect(isOutsideGrid or not plan.walkable[by][bx]).to.equal(true)
+				end
+			end
+		end)
+
+		it("test_chamberplanner_lockers_never_take_a_relay_exit_or_spawn_cell", function()
+			-- REDUNDANCY CHECK, and knowingly so: mutation testing shows this
+			-- cannot be made to fail by removing ChamberPlanner's cell
+			-- reservation, because the collision is structurally impossible.
+			-- Relays and lockers never share a room, spawn pads are in the
+			-- excluded entrance room, and the exit room is ALWAYS a relay room
+			-- (both pick argmax walk-distance from the entrance) so it is never
+			-- locker-eligible. What this asserts is the output property that
+			-- actually matters — a locker must never carve away the floor a
+			-- relay, the exit, or a spawn pad stands on — independent of which
+			-- of the two mechanisms is currently enforcing it.
+			for seed = SWEEP_BASE_SEED, SWEEP_BASE_SEED + SEED_SWEEP - 1 do
+				-- Arrange
+				local plan = ChamberPlanner.generate(seed)
+				local taken: { [string]: boolean } = {}
+				for _, relay in plan.relays do
+					taken[`{relay.cell.x},{relay.cell.y}`] = true
+				end
+				for _, cell in plan.spawnCells do
+					taken[`{cell.x},{cell.y}`] = true
+				end
+				taken[`{plan.exit.cell.x},{plan.exit.cell.y}`] = true
+
+				-- Assert: carving a cell another system stands on would delete
+				-- that relay's floor, or the exit, or a spawn pad.
+				for _, locker in plan.lockers do
+					expect(taken[`{locker.cell.x},{locker.cell.y}`]).never.to.be.ok()
+				end
+			end
+		end)
+
+		it("test_chamberplanner_lockers_never_share_a_room_with_a_relay", function()
+			-- Arrange: ask for far more lockers than there are rooms, so the
+			-- spread is forced to run out of free rooms. That exhaustion case
+			-- is the ONLY one where "prefer rooms without a relay" and "never
+			-- use a room with a relay" differ, so testing it at stock counts
+			-- proves nothing (verified by mutation).
+			local config = table.clone(GameConfig.Chamber)
+			config.LockerCount = 30
+
+			for seed = SWEEP_BASE_SEED, SWEEP_BASE_SEED + SEED_SWEEP - 1 do
+				-- Act
+				local plan = ChamberPlanner.generate(seed, config)
+				local relayRooms: { [number]: boolean } = {}
+				for _, relay in plan.relays do
+					relayRooms[relay.roomId] = true
+				end
+
+				-- Assert: it runs out of lockers rather than putting one in a
+				-- relay room. A locker beside the objective would undo the
+				-- whole point of the spread — hiding is refuge BETWEEN
+				-- objectives, and holding a relay is supposed to be exposed.
+				expect(#plan.lockers < 30).to.equal(true)
+				for _, locker in plan.lockers do
+					expect(relayRooms[locker.roomId]).never.to.be.ok()
+					expect(locker.roomId == plan.entranceRoomId).to.equal(false)
+				end
+			end
+		end)
+
+		it("test_chamberplanner_lockers_are_deterministic_per_seed", function()
+			-- Arrange / Act
+			local first = ChamberPlanner.generate(4242)
+			local second = ChamberPlanner.generate(4242)
+
+			-- Assert: same seed, same hiding places — chamber knowledge has to
+			-- mean something across a retry.
+			expect(deepEqual(first.lockers, second.lockers)).to.equal(true)
 		end)
 	end)
 

@@ -4,6 +4,8 @@
 	Runtime rules for one procedural chamber run (ADR-003):
 	  - generates the plan and builds the world (prepareAsync)
 	  - opens interior doors on ProximityPrompt
+	  - puts players into hiding lockers on ProximityPrompt (the hide's fate is
+	    decided at that instant — design/gdd/chamber-lockers.md)
 	  - counts one-time relay presses; the exit unlocks on the last one
 	  - completes when a player's character touches the exit trigger while
 	    the exit is unlocked
@@ -24,6 +26,7 @@ local GameConfig = require(ReplicatedStorage.Source.MonsterGame.GameConfig)
 local GameTypes = require(ReplicatedStorage.Source.MonsterGame.GameTypes)
 local Signal = require(ReplicatedStorage.Source.Signal)
 local ChamberBuilder = require(ServerStorage.Source.MonsterGame.ChamberBuilder)
+local ChamberLockerServer = require(ServerStorage.Source.MonsterGame.ChamberLockerServer)
 local ChamberMonsterServer = require(ServerStorage.Source.MonsterGame.ChamberMonsterServer)
 
 local CLEARED_BEAT_SECONDS = 3 -- hold the "CHAMBER CLEARED" moment before returning to the lobby
@@ -112,6 +115,24 @@ function ChamberServer.prepare(seed: number, chamberIndex: number, chamberTotal:
 			ChamberServer._connections,
 			door.prompt.Triggered:Connect(function()
 				ChamberBuilder.openDoor(door)
+			end)
+		)
+	end
+
+	-- Lockers. Whether a hide works is settled the moment the door shuts,
+	-- against what the monster can see and where it is already searching, so
+	-- the decision is made here and never revisited on the way in.
+	ChamberLockerServer.bind(handles.lockers)
+	for index, locker in handles.lockers do
+		table.insert(
+			ChamberServer._connections,
+			locker.prompt.Triggered:Connect(function(player: Player)
+				local state = ChamberServer._state
+				if not state or state.cleared then
+					return
+				end
+				local alertMode, huntedPosition, isHuntedPositionReached = ChamberMonsterServer.getHuntState()
+				ChamberLockerServer.enter(index, player, alertMode, huntedPosition, isHuntedPositionReached)
 			end)
 		)
 	end
@@ -231,6 +252,9 @@ function ChamberServer.cleanup()
 		relayDrainedConnection:Disconnect()
 		ChamberServer._relayDrainedConnection = nil
 	end
+	-- Before the world goes: an occupant is anchored inside a locker, and
+	-- destroying the folder around them would strand the character.
+	ChamberLockerServer.evictAll()
 	ChamberServer._plan = nil
 	ChamberServer._handles = nil
 	ChamberServer._state = nil

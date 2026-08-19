@@ -56,6 +56,16 @@ local GameString = {
 	-- The relay prompt states the cost up front: holding it calls the monster.
 	ChamberRelayPromptAction = "HOLD TO POWER",
 	ChamberRelayPromptObject = "RELAY — IT WILL HEAR YOU",
+	-- Lockers. The prompt never promises safety, because the locker cannot
+	-- know whether it was seen (design/gdd/chamber-lockers.md §3.3).
+	ChamberLockerPromptAction = "HIDE",
+	ChamberLockerPromptObject = "LOCKER",
+	ChamberLockerOccupiedPromptObject = "LOCKER — OCCUPIED",
+	LockerHidingHintKeyboard = "E TO GET OUT",
+	LockerHidingHintGamepad = "B TO GET OUT",
+	LockerHidingHintTouch = "TAP TO GET OUT",
+	LockerFound = "IT KNOWS",
+	LockerBailHint = "GET OUT NOW",
 	RelayCalling = "CALLING IT HERE",
 	RelayCallHeard = "IT HEARD YOU",
 	RelayCallLost = "YOU RANG IT FOR NOTHING",

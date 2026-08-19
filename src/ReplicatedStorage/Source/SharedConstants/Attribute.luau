@@ -17,6 +17,7 @@ export type EnumType =
 	| "FlashlightOn"
 	| "MonsterAlert"
 	| "RelayCalling"
+	| "LockerState"
 -- TODO: Add your gameplay-specific attribute names here.
 -- | "MyAttribute"
 
@@ -42,6 +43,12 @@ local Attribute = {
 	-- and floor rings locally, so the whole room can see who rang the bell
 	-- without the server animating replicated parts.
 	RelayCalling = "RelayCalling" :: "RelayCalling",
+	-- Set on a chamber locker's model by ChamberLockerServer as a LockerState
+	-- value ("Occupied" while somebody is inside, "Rattling" while the monster
+	-- is working the door open). Absent when the locker is empty. Clients read
+	-- it to animate the door and, for the occupant, the hiding camera — so
+	-- none of the shake costs a remote or a replicated tween.
+	LockerState = "LockerState" :: "LockerState",
 	-- TODO: Add your gameplay-specific attribute names here.
 	-- MyAttribute = "MyAttribute" :: "MyAttribute",
 }

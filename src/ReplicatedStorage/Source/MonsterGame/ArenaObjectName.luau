@@ -19,6 +19,12 @@ local ArenaObjectName = {
 	-- The relay's press button. Named so the client can tell a relay prompt
 	-- from a door prompt without a remote (RelayCallClient).
 	ChamberRelayButton = "ChamberRelayButton",
+	-- Chamber hiding lockers (ChamberLockerServer). The door is named so the
+	-- client can find the part to shake, and the camera anchor so it can place
+	-- the occupant's view without recomputing the locker's geometry.
+	ChamberLockerModel = "ChamberLocker",
+	ChamberLockerDoor = "ChamberLockerDoor",
+	ChamberLockerCamera = "ChamberLockerCamera",
 	-- Third Eye's detached, floating eye (ThirdEyeRig).
 	ThirdEyeModel = "TheThirdEye",
 	ThirdEyeRoot = "ThirdEyeRoot",

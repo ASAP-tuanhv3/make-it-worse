@@ -13,6 +13,13 @@
 	  - Any landed hit with a known source point flings the player away from it
 	    (see computeFlingVelocity); falling has no source point and never flings
 	  - Players can never push or body-block each other (collision group)
+	  - A player hidden in a chamber locker cannot be hit AT ALL, by anything,
+	    until they are out of it (design/gdd/chamber-lockers.md §3.3)
+
+	The hidden flag lives here rather than in ChamberLockerServer on purpose
+	(ADR-006 §3): the rip-out needs applyHit, so the locker module already
+	depends on this one, and siting the flag here collapses damage immunity to
+	a single guard that every current and future attack path flows through.
 --]]
 
 local Players = game:GetService("Players")
@@ -38,6 +45,10 @@ type PlayerRecord = {
 	capturedByCause: HitCause.EnumType?,
 	protectionEndsAt: number,
 	jarIndex: number?,
+	--- Index of the chamber locker this player is hidden in, nil when out in
+	--- the open. Set by ChamberLockerServer; read by applyHit (no damage) and
+	--- by the monster's perception (not sensed).
+	hiddenLockerIndex: number?,
 }
 
 local PlayerStateServer = {}
@@ -54,6 +65,7 @@ local function getOrCreateRecord(player: Player): PlayerRecord
 			capturedByCause = nil,
 			protectionEndsAt = 0,
 			jarIndex = nil,
+			hiddenLockerIndex = nil,
 		}
 		PlayerStateServer._records[player] = record
 	end
@@ -146,6 +158,12 @@ function PlayerStateServer.applyHit(
 	local record = getOrCreateRecord(player)
 
 	if record.capturedByCause ~= nil then
+		return false
+	end
+	-- Inside a locker nothing can touch you: not contact, not a laser, not a
+	-- bomb, not tar. The rip-out works by ejecting FIRST and hitting after, so
+	-- it is not an exception to this and does not need to be one.
+	if record.hiddenLockerIndex ~= nil then
 		return false
 	end
 	if os.clock() < record.protectionEndsAt then
@@ -274,6 +292,24 @@ function PlayerStateServer.releaseAndRestoreAll()
 		end
 	end
 	PlayerStateServer.stateChanged:Fire()
+end
+
+--[[
+	Mark a player as hidden in (or out of) a chamber locker.
+
+	Deliberately NOT wired into getActivePlayers: a hidden player is still
+	active for capture counting and round flow — they are simply unhittable and
+	unperceivable while inside.
+
+	@param lockerIndex -- the locker they are in, or nil when they leave
+]]
+function PlayerStateServer.setHiddenLockerIndex(player: Player, lockerIndex: number?)
+	getOrCreateRecord(player).hiddenLockerIndex = lockerIndex
+end
+
+--- True while this player is concealed inside a chamber locker.
+function PlayerStateServer.isHidden(player: Player): boolean
+	return getOrCreateRecord(player).hiddenLockerIndex ~= nil
 end
 
 -- Active = in the server, has a character, and is not Captured

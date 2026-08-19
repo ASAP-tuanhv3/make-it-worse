@@ -25,6 +25,11 @@ export type Room = { id: number, kind: RoomKind, rect: CellRect }
 export type Crossing = { inside: Cell, outside: Cell }
 export type Doorway = { roomId: number, dir: Cell, crossings: { Crossing } }
 export type Relay = { roomId: number, cell: Cell, dir: Cell } -- dir points into the mounting wall
+-- A hiding locker recessed into a room wall. `cell` is CARVED OUT of
+-- `walkable` (ADR-006): the monster paths around a locker and cannot see
+-- through one, exactly as if it were wall. `dir` points into the mounting
+-- wall, so -dir is the direction the door faces.
+export type Locker = { roomId: number, cell: Cell, dir: Cell }
 export type ExitSpec = { roomId: number, cell: Cell, dir: Cell }
 export type ChamberPlan = {
 	seed: number, -- the seed that actually produced the plan (after retries)
@@ -38,6 +43,7 @@ export type ChamberPlan = {
 	exitRoomId: number,
 	exit: ExitSpec,
 	relays: { Relay },
+	lockers: { Locker },
 	spawnCells: { Cell },
 }
 
@@ -214,6 +220,22 @@ local function bfs(walkable: { { boolean } }, gridCells: number, start: Cell): {
 end
 
 -- Map every walkable cell to the room containing it (0 = corridor).
+-- True when every walkable cell is reachable from `start`. Used to validate a
+-- fresh raster, and again after each locker carve (ADR-006): a locker turns a
+-- floor cell into wall, and a carve that would seal off part of the chamber is
+-- reverted rather than shipped.
+local function isRasterConnected(walkable: { { boolean } }, gridCells: number, start: Cell): boolean
+	local distance = bfs(walkable, gridCells, start)
+	for y = 1, gridCells do
+		for x = 1, gridCells do
+			if walkable[y][x] and distance[y][x] < 0 then
+				return false
+			end
+		end
+	end
+	return true
+end
+
 local function buildRoomIdGrid(rooms: { Room }, gridCells: number): { { number } }
 	local roomIdGrid: { { number } } = {}
 	for y = 1, gridCells do
@@ -278,6 +300,11 @@ local function findDoorways(
 	return doorways
 end
 
+-- Stable single-number identity for a cell, for use as a set key.
+local function cellKey(x: number, y: number, gridCells: number): number
+	return (y - 1) * gridCells + x
+end
+
 -- Out-of-grid cells count as solid enclosure.
 local function isSolid(walkable: { { boolean } }, gridCells: number, x: number, y: number): boolean
 	if x < 1 or x > gridCells or y < 1 or y > gridCells then
@@ -296,7 +323,8 @@ local function pickWallCell(
 	room: Room,
 	walkable: { { boolean } },
 	gridCells: number,
-	requirePocket: boolean?
+	requirePocket: boolean?,
+	blocked: { [number]: boolean }?
 ): (Cell, Cell)
 	local candidates: { { cell: Cell, dir: Cell } } = {}
 	for _, dir in DIRECTIONS do
@@ -327,6 +355,9 @@ local function pickWallCell(
 								and isSolid(walkable, gridCells, ox2 - side.x, oy2 - side.y)
 						end
 					end
+					if accepted and blocked and blocked[cellKey(x, y, gridCells)] then
+						accepted = false -- already spoken for by a relay, the exit, or a spawn pad
+					end
 					if accepted then
 						table.insert(candidates, { cell = { x = x, y = y }, dir = dir })
 					end
@@ -337,7 +368,7 @@ local function pickWallCell(
 	if #candidates == 0 then
 		if requirePocket then
 			-- No sealed pocket on this room's perimeter: relax to a plain wall spot.
-			return pickWallCell(rng, room, walkable, gridCells, false)
+			return pickWallCell(rng, room, walkable, gridCells, false, blocked)
 		end
 		local cx, cy = roomCenter(room)
 		return { x = cx, y = cy }, { x = 0, y = -1 }
@@ -500,6 +531,71 @@ local function tryGenerate(seed: number, config: ChamberConfig): ChamberPlan?
 		table.insert(relays, { roomId = roomId, cell = cell, dir = dir })
 	end
 
+	-- 8. Lockers: hiding spots, one room at most, spread away from each other
+	-- AND from the relays and the entrance — a locker is refuge between
+	-- objectives, not cover sitting on top of one. Every locker CARVES its cell
+	-- out of the walkable raster (ADR-006), so the monster paths around it and
+	-- cannot see through it.
+	local blockedCells: { [number]: boolean } = {}
+	for _, relay in relays do
+		blockedCells[cellKey(relay.cell.x, relay.cell.y, gridCells)] = true
+	end
+	for _, cell in spawnCells do
+		blockedCells[cellKey(cell.x, cell.y, gridCells)] = true
+	end
+	blockedCells[cellKey(exitCell.x, exitCell.y, gridCells)] = true
+
+	local lockerAnchors: { number } = { entranceRoomId }
+	local lockerUsedRooms: { [number]: boolean } = { [entranceRoomId] = true }
+	for _, roomId in chosen do
+		table.insert(lockerAnchors, roomId)
+		lockerUsedRooms[roomId] = true
+	end
+
+	local lockerRoomIds: { number } = {}
+	while #lockerRoomIds < config.LockerCount do
+		local bestRoomId = 0
+		local bestScore = -1
+		for _, room in rooms do
+			if not lockerUsedRooms[room.id] then
+				local score = math.huge
+				for _, anchorId in lockerAnchors do
+					score = math.min(score, distanceBetween(anchorId, room.id))
+				end
+				if score > bestScore then
+					bestScore = score
+					bestRoomId = room.id
+				end
+			end
+		end
+		-- Out of rooms: the chamber simply gets fewer lockers. Never a failed
+		-- roll — a layout is not invalid for being short on hiding places.
+		if bestRoomId == 0 then
+			break
+		end
+		lockerUsedRooms[bestRoomId] = true
+		table.insert(lockerAnchors, bestRoomId)
+		table.insert(lockerRoomIds, bestRoomId)
+	end
+
+	local lockers: { Locker } = {}
+	for _, roomId in lockerRoomIds do
+		local cell, dir = pickWallCell(rng, rooms[roomId], walkable, gridCells, false, blockedCells)
+		-- pickWallCell falls back to the room CENTER when nothing on the
+		-- perimeter qualifies. A locker there would be a pillar in open floor,
+		-- so take the miss and skip the room.
+		if isSolid(walkable, gridCells, cell.x + dir.x, cell.y + dir.y) then
+			walkable[cell.y][cell.x] = false
+			if isRasterConnected(walkable, gridCells, spawnCells[1]) then
+				blockedCells[cellKey(cell.x, cell.y, gridCells)] = true
+				table.insert(lockers, { roomId = roomId, cell = cell, dir = dir })
+			else
+				-- This cell was load-bearing floor. Put it back.
+				walkable[cell.y][cell.x] = true
+			end
+		end
+	end
+
 	local roomIdGrid = buildRoomIdGrid(rooms, gridCells)
 
 	return {
@@ -514,6 +610,7 @@ local function tryGenerate(seed: number, config: ChamberConfig): ChamberPlan?
 		exitRoomId = exitRoomId,
 		exit = { roomId = exitRoomId, cell = exitCell, dir = exitDir },
 		relays = relays,
+		lockers = lockers,
 		spawnCells = spawnCells,
 	}
 end
