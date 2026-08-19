@@ -105,14 +105,14 @@ local GameConfig = {
 	},
 
 	Relay = {
-		-- Pressing a relay is a commitment, not a tap. The hold is long enough
-		-- to be interrupted, and starting it broadcasts your position: the
-		-- monster is called to this exact spot
-		-- (design/gdd/procedural-chamber.md).
-		HoldSeconds = 3.5, -- full hold to power a relay; safe 2–6
-		-- The call fires on the FIRST frame of the hold, not on completion, so
-		-- the hold is the dread window rather than a delay before one. Letting
-		-- go loses every bit of progress; it does not recall the monster.
+		-- Powering a relay is a commitment, not a tap. Grabbing it broadcasts
+		-- your position — the monster is called to this exact spot — and then
+		-- the relay fights you: a drifting needle you have to hold centred
+		-- while it comes (design/gdd/procedural-chamber.md).
+		HoldSeconds = 3.5, -- BEST-CASE seconds to power a relay, i.e. perfect centring; every wobble costs more; safe 2–6
+		-- The call fires on the FIRST frame of the grab, not on completion, so
+		-- the stabilise is the dread window rather than a delay before one.
+		-- Letting go loses every bit of progress; it does not recall the monster.
 		SummonGraceSeconds = 14, -- how long it hunts the called spot before giving up; must exceed Monster.LoseSightGraceSeconds or it quits mid-walk; safe 8–25
 		SummonOncePerRelay = true, -- a failed hold cannot ring the same bell twice (only a call that actually landed counts)
 		-- Answering a call is the fastest it ever travels without a mutation.
@@ -136,6 +136,39 @@ local GameConfig = {
 		CallRingThicknessStuds = 0.35,
 		CallDroneStartSpeed = 0.72, -- drone PlaybackSpeed at hold start, climbing to...
 		CallDroneEndSpeed = 1.65, -- ...this as the hold completes; safe 1.2–2.4
+
+		-- The stabilise minigame. The relay does not want to be powered: a
+		-- needle drifts across a bar and only the centre band charges it.
+		-- Off-centre BLEEDS progress back, so a bad stretch costs you ground —
+		-- but the floor is zero, so it can never become unwinnable, only slow.
+		-- And slow is the real punishment here: every extra second is a second
+		-- pinned in place with something running at you.
+		--
+		-- The needle is pulled by two things. A wander — a deterministic pair
+		-- of out-of-phase sine waves, which reads as a living, unpredictable
+		-- shove while staying exactly reproducible for the unit tests. And an
+		-- instability proportional to how far off-centre it already is, which
+		-- is what makes the centre a balancing act instead of a resting place:
+		-- let go and it does not wobble around the middle, it falls away and
+		-- parks against a wall.
+		Stabilise = {
+			GrabSeconds = 0.35, -- prompt hold to take hold of the relay before the needle appears; safe 0.2–0.8
+			CentreHalfWidth = 0.18, -- half-width of the charging band, in needle units where the bar spans -1..1; safe 0.08–0.35
+			NudgeSpeedPerSecond = 1.35, -- how fast your input drives the needle across the bar; safe 0.8–2.5
+			-- WanderAmplitude + Instability MUST stay below NudgeSpeedPerSecond
+			-- or the needle can outrun any input from the far end of the bar and
+			-- the relay becomes impossible. Unit-tested.
+			WanderAmplitude = 0.5, -- peak shove from the wave pair, in needle units/second; safe 0.25–0.8
+			-- Should exceed WanderAmplitude, or the wander can hold the needle
+			-- off a wall and an abandoned relay never fully settles. Unit-tested.
+			Instability = 0.6, -- extra push per unit of offset: 0 = a placid dial, 1 = it lunges for the walls; safe 0.3–0.9
+			DriftPrimaryHz = 0.31, -- the slow wander that decides which way it is leaning; safe 0.15–0.6
+			DriftSecondaryHz = 0.83, -- faster jitter riding on top of the wander; safe 0.5–1.6
+			DriftSecondaryWeight = 0.45, -- how much jitter mixes into the wander; 0 = a lazy sway, 0.8 = twitchy; safe 0–0.8
+			-- MUST exceed HoldSeconds, or drifting loses ground faster than
+			-- centring gains it and a shaky player can never finish. Unit-tested.
+			DecaySecondsToZero = 6, -- seconds fully off-centre to bleed a full bar back to nothing; safe 4–12
+		},
 	},
 
 	Locker = {

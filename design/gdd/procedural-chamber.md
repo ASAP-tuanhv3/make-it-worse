@@ -24,9 +24,12 @@ a closed door, long corridors make you commit, loops make the space click into
 a mental map ("wait — this connects back to the entrance hall!").
 
 Powering a relay is the chamber's whole decision, because the relay is not a
-checkbox — it is a bell. Holding it for 3.5 seconds broadcasts your exact
-position, and the monster answers out loud from wherever it is. So every
-objective asks the same question: do we do this now, here, with it *there*?
+checkbox — it is a bell. Grabbing it broadcasts your exact position, and the
+monster answers out loud from wherever it is. Then the relay fights you: a
+needle drifts off centre and you have to hold it there, pinned in place, unable
+to walk or jump, while something comes. So every objective asks the same
+question: do we do this now, here, with it *there*? — and now also: are your
+hands steady enough to do it while it arrives?
 The victory ("RELAYS 3/5") and the mistake ("YOU RANG IT FOR NOTHING") are both
 broadcast to the whole team, which is what turns the chamber into a
 conversation — someone baits, someone holds, someone watches the door. The last
@@ -56,14 +59,44 @@ relay flips the mood to "get out."
   finish a door a player left jammed.
 - **5 relay buttons** are wall-mounted in 5 distinct rooms, never in the
   entrance room, chosen to maximize spread. Each has a ProximityPrompt
-  ("HOLD TO POWER — RELAY — IT WILL HEAR YOU"). Powering one is a
-  `Relay.HoldSeconds = 3.5` hold, not a tap. Pressing is one-time: the button
-  turns from red to green and its prompt is disabled. Every press announces
-  `RELAYS n/5` to all players.
-- **The hold calls the monster.** On the *first frame* of the hold — not on
+  ("GRAB TO POWER — RELAY — IT WILL HEAR YOU") with a short
+  `Relay.Stabilise.GrabSeconds = 0.35` hold — long enough that you cannot grab
+  one by brushing past it, short enough that it is not the challenge. Pressing
+  is one-time: the button turns from red to green and its prompt is disabled.
+  Every press announces `RELAYS n/5` to all players.
+- **The stabilise minigame** is what actually powers a relay
+  (`RelayStabiliseRules`). A needle sits on a bar spanning -1 .. 1 and is
+  dragged by two forces: a *wander* (a deterministic pair of out-of-phase sine
+  waves, `WanderAmplitude = 0.5`) and an *instability* proportional to how far
+  off-centre it already is (`Instability = 0.6`). The player pushes back with
+  `NudgeSpeedPerSecond = 1.35` — A/D, the arrow keys, the left thumbstick
+  (analog, so it can be feathered), or on-screen pads on touch.
+  - **Only the centre band charges it.** Inside `CentreHalfWidth = 0.18` the
+    bar climbs at `1 / Relay.HoldSeconds`, so flawless play powers a relay in
+    exactly 3.5 seconds and nothing beats that. Outside it, the bar *bleeds*
+    at `1 / DecaySecondsToZero = 1/6` per second.
+  - **Bleeding is slower than charging, and the floor is zero.** A bad stretch
+    costs you ground but can never dig a hole you cannot climb out of. The real
+    punishment for shaky hands is time, and time is the scariest resource in
+    the chamber: every extra second is a second pinned in a room the monster is
+    walking toward.
+  - **Centre is unstable, not a groove.** Let go and the needle does not rock
+    around the middle — it falls away and parks against a wall. Standing at a
+    relay doing nothing powers nothing.
+  - **The needle can always be brought home.** `WanderAmplitude + Instability`
+    (1.1) is held below `NudgeSpeedPerSecond` (1.35), so even from the far end
+    of the bar with the wander shoving the same way, input wins. Hitting an end
+    of the bar is not a fail state — it is just the worst place to be standing.
+    Both relationships are unit-tested (`RelayStabiliseRules_logic_test`).
+  - **The relay pins you.** Walk and jump multipliers go to zero through
+    `LocalWalkJumpManager` for the length of the session. This is the cost, not
+    a side effect — and it frees the strafe keys for the needle.
+  - Drift is seeded per session from a golden-ratio walk, so no two relays in a
+    row pull the same way, and the same seed always reproduces the same drift.
+- **The grab calls the monster.** On the *first frame* of the session — not on
   completion — the monster is summoned to that relay's exact position
-  (`ChamberMonsterServer.summonTo`). The 3.5 seconds are the consequence, not
-  a delay before one: you are standing still, lit up, in a room the monster is
+  (`ChamberMonsterServer.summonTo`). The stabilise is the consequence, not a
+  delay before one: you are standing still, lit up, in a room the monster is
   now walking toward. This is the chamber's central decision — every objective
   costs you the one thing you have, which is not being found.
   - The call is an **Investigate** pointed at the relay with
@@ -80,23 +113,40 @@ relay flips the mood to "get out."
     distance, the chase does the hunting.
   - **A live chase outranks the call.** If the monster is already chasing
     somebody it never hears the bell, and the relay keeps its call for later.
-  - **One call per relay** (`Relay.SummonOncePerRelay`), so a hold abandoned at
-    90% cannot be farmed into a permanent alarm. Only a call that actually
+  - **One call per relay** (`Relay.SummonOncePerRelay`), so a session abandoned
+    at 90% cannot be farmed into a permanent alarm. Only a call that actually
     landed burns it. Relay Hunger draining a relay back to red re-arms it: the
     relay is red again, so powering it costs another call.
-- **Releasing loses everything.** Let go — or get hit, flung, or killed — and
-  the hold resets to zero. It does not recall the monster: the call has already
-  gone out. The HUD names it (`YOU RANG IT FOR NOTHING`).
+- **Letting go loses everything.** Cancel (E / ButtonB / Backspace) — or get
+  hit, flung, or killed — and the bar resets to zero. It does not recall the
+  monster: the call has already gone out. The HUD names it
+  (`YOU RANG IT FOR NOTHING`). Grabbing a second relay abandons the first,
+  which is the cost of changing your mind halfway.
+- **Who simulates what.** The client owns the needle and the bar — a 60Hz
+  balancing act cannot be replicated without a remote per frame — and reports
+  the outcome on one remote (`RelayStabiliseEnded`). The server never sees the
+  needle. What it checks before turning anything green
+  (`ChamberServer._resolveSession`) is that the player held the relay for at
+  least a flawless run's worth of time (95% of `HoldSeconds`, for frame-time
+  jitter) and is still standing at it, and it sweeps live sessions every poll
+  tick to drop anyone who died or walked off. So the most a forged completion
+  can buy is what a perfect player already gets — an acceptable trade for a
+  co-op PvE game, and a deliberate one.
 - **The "calling it here" tell**, so the cost is legible to the whole team and
   never reads as random:
   - The relay goes hot orange (`Relay.CallLightRGB`) — button, point light, and
     the through-wall way-finding highlight together.
   - A pulsing column of light stands over it, and rings travel outward across
     the floor, one leaving on every beat, fading as they go.
-  - A drone climbs in pitch for exactly the length of the hold, positional at
-    the relay, so the rest of the team hears *which room* rang.
+  - A drone climbs in pitch across a best-case stabilise and then sits at the
+    top, positional at the relay, so the rest of the team hears *which room*
+    rang and how long it has been shouting. It measures time spent, not
+    progress made: the server never sees the needle, and a struggling player
+    should sound worse off, not better.
   - The monster answers out loud from wherever it is, so distance and walls
-    tell you how much time the hold just cost.
+    tell you how much time the grab just cost.
+  - The local player gets a HUD dial above the charge bar: the band, the
+    needle, and the needle's colour flipping to red the moment it slips out.
   - The caller wears the amber "it is searching for you" eye
     (`Attribute.MonsterAlert`), so the blame is personal and visible.
   - The world-space half is client-drawn from one replicated attribute
@@ -188,19 +238,31 @@ minutes with exploration, matching the medium-scale target.
 - **Two players press the same relay simultaneously:** the server accepts the
   first press, ignores the rest (relay already green); the count increments
   exactly once.
-- **Two players hold the same relay:** the tell is ref-counted per player, so
-  one column and one drone, not two. It stops only when the last of them lets
-  go. The call itself is spent on the first hold either way.
-- **Hold interrupted by a hit, fling, or capture:** Roblox ends the prompt hold
-  on its own, so progress resets to zero and the tell stops. The monster is
-  still inbound.
-- **Holding a relay while the monster is already chasing someone:** the tell
+- **Two players stabilise the same relay:** the tell is ref-counted per player,
+  so one column and one drone, not two. It stops only when the last of them
+  lets go. Each runs their own needle with its own seed, and whoever finishes
+  first powers it; the loser's session is dropped by `endSessionsOnRelay`. The
+  call itself is spent on the first grab either way.
+- **Session interrupted by a hit, fling, capture, or death:** the client ends it
+  (`CharacterRemoving`) and the server's poll sweep catches anything the client
+  misses — no character, no living humanoid, or out of range. Progress resets to
+  zero and the tell stops. The monster is still inbound.
+- **A player who walks away mid-stabilise:** they cannot, while honest — the
+  relay pins their walk and jump to zero. If they get there anyway, the server's
+  range sweep ends the session, and the range check at completion means they
+  would have to be standing at the relay to finish regardless.
+- **Relay Hunger drains a relay somebody is stabilising:** their session is
+  void (`endSessionsOnRelay`) and they have to grab it again. The relay was
+  green a moment ago; the work they were doing was on a target that no longer
+  existed.
+- **Grabbing a relay while the monster is already chasing someone:** the tell
   still plays (the relay is genuinely broadcasting), but no summon is issued
-  and the relay stays armed for a later hold.
-- **Holding a relay before the monster wakes:** `summonTo` returns false while
+  and the relay stays armed for a later grab.
+- **Grabbing a relay before the monster wakes:** `summonTo` returns false while
   the hunt has not started, so nothing is called and nothing is spent. The
   dormant-monster vote window is safe to power relays in — by design, since
-  that is the only calm the chamber offers.
+  that is the only calm the chamber offers. The needle still fights you: the
+  minigame is not gated on the monster.
 - **Player leaves mid-chamber:** nothing special; remaining players continue.
   If *all* players leave, the chamber chain aborts: the current chamber is
   destroyed and the loop resets to Waiting (no later chambers are built).
@@ -235,6 +297,17 @@ minutes with exploration, matching the medium-scale target.
   and exit-unlocked announcements.
 - **GameConfig / GameString** (existing): all tuning values and player-facing
   text live there.
+- **RelayStabiliseRules** (new, pure): the minigame's whole state machine, kept
+  free of Roblox instances so its two safety invariants are unit-testable.
+  Deterministic by construction — drift comes from a seed and elapsed time, not
+  an RNG — which is what lets it be tested without seeding anything.
+- **RelayStabiliseClient / LocalWalkJumpManager** (existing manager): the relay
+  pins the character through the walk and jump ValueManagers under one key.
+  Anything else that zeroes movement must compose with it rather than fight it
+  — which is exactly why it goes through ValueManager and never
+  `Humanoid.WalkSpeed`.
+- **Network `RelayStabiliseEnded`** (new remote, client -> server): the only
+  thing that crosses the wire for the minigame. The needle never does.
 - **chamber-lockers.md** (dependent): hiding lockers are placed by
   `ChamberPlanner` and are the ONLY feature that writes to `plan.walkable` —
   each locker carves its cell to non-walkable so the monster paths around it and
@@ -271,7 +344,15 @@ All in `GameConfig.Chamber`. Safe ranges preserve generation validity.
 | `WallHeightStuds` | 14 | 10–20 | Interior scale |
 | `HallHeightStuds` | 24 | 16–32 | Hall grandeur |
 | `RelayCount` | 5 | 3–8 (< room count) | Chamber length / teamwork |
-| `Relay.HoldSeconds` | 3.5 | 2–6 | How long you stand still and lit |
+| `Relay.HoldSeconds` | 3.5 | 2–6 | Best-case seconds to power a relay (flawless centring); every wobble costs more |
+| `Relay.Stabilise.GrabSeconds` | 0.35 | 0.2–0.8 | Prompt hold to take hold of the relay |
+| `Relay.Stabilise.CentreHalfWidth` | 0.18 | 0.08–0.35 | How forgiving the charging band is |
+| `Relay.Stabilise.NudgeSpeedPerSecond` | 1.35 | 0.8–2.5 | How hard the player can push back |
+| `Relay.Stabilise.WanderAmplitude` | 0.5 | 0.25–0.8 | How hard the relay shoves (must leave room under `NudgeSpeedPerSecond`) |
+| `Relay.Stabilise.Instability` | 0.6 | 0.3–0.9 | How eagerly it lunges for the walls (must exceed `WanderAmplitude`) |
+| `Relay.Stabilise.DriftPrimaryHz` / `SecondaryHz` | 0.31 / 0.83 | 0.15–0.6 / 0.5–1.6 | Wander wave rates |
+| `Relay.Stabilise.DriftSecondaryWeight` | 0.45 | 0–0.8 | Lazy sway vs twitchy |
+| `Relay.Stabilise.DecaySecondsToZero` | 6 | 4–12 | Cost of shaky hands (must exceed `HoldSeconds`) |
 | `Relay.SummonGraceSeconds` | 14 | 8–25 | How long it hunts the called spot (must exceed `Monster.LoseSightGraceSeconds`) |
 | `Relay.SummonOncePerRelay` | true | — | Whether a spent bell can be rung again |
 | `Relay.RushSpeedStuds` | 20 | 13–26 | How fast it answers (13 = no rush, 20 = ties sprint, >20 = unoutrunnable) |
@@ -280,7 +361,7 @@ All in `GameConfig.Chamber`. Safe ranges preserve generation validity.
 | `Relay.CallRingPeriodSeconds` | 1.15 | 0.6–2 | Ring travel time |
 | `Relay.CallRingMaxRadiusStuds` | 22 | 10–40 | How far the broadcast reads |
 | `Relay.CallRingSegments` | 12 | 8–24 | Ring roundness vs mobile cost |
-| `Relay.CallDroneStartSpeed` / `EndSpeed` | 0.72 / 1.65 | — / 1.2–2.4 | Pitch climb across the hold |
+| `Relay.CallDroneStartSpeed` / `EndSpeed` | 0.72 / 1.65 | — / 1.2–2.4 | Pitch climb across a best-case stabilise |
 | `DoorOpenSeconds` | 6 | 3–8 | Door feel / commitment cost |
 | `DoorJamChance` | 0.2 | 0–0.5 | How often doors betray you |
 | `DoorJamProgressMin` | 0.35 | 0.2–0.5 | Earliest jam point |
@@ -323,22 +404,27 @@ Manual (Studio playtest):
     open via prompt; all 5 relays can be found and powered; `RELAYS n/5`
     announcements appear; exit unlocks and opens on the 5th press; walking
     through the exit returns everyone to the lobby.
-15. Holding a relay takes ~3.5 s, lights it hot orange, raises the beacon and
-    the outward rings, climbs the drone, and makes the monster audibly answer.
-    Releasing early drops progress to zero and shows `YOU RANG IT FOR NOTHING`.
-16. A player in another room can tell *which* room rang the bell from the
+15. Grabbing a relay lights it hot orange, raises the beacon and the outward
+    rings, climbs the drone, makes the monster audibly answer, and pins the
+    player where they stand. Cancelling drops progress to zero and shows
+    `YOU RANG IT FOR NOTHING`.
+16. The stabilise dial reads at a glance: a player can tell whether they are
+    charging or bleeding without reading text, and a flawless run powers the
+    relay in ~3.5 s while a shaky one takes visibly longer. The needle can
+    always be dragged back from either end of the bar.
+17. A player in another room can tell *which* room rang the bell from the
     beacon and the drone alone, without looking at the HUD.
-17. After a hold, the monster visibly changes course toward that relay at a
+18. After a grab, the monster visibly changes course toward that relay at a
     visibly urgent pace, and the caller wears the amber search eye. A player
     sprinting away from the relay keeps its distance but does not shake it.
-18. Two consecutive runs produce visibly different chambers.
-19. Opening a door takes ~6 s from trigger to fully open, and the doorway is
+19. Two consecutive runs produce visibly different chambers.
+20. Opening a door takes ~6 s from trigger to fully open, and the doorway is
     impassable for the whole slide.
-20. Over ~50 first opens, roughly 1 in 5 doors jams partway; a jammed door
+21. Over ~50 first opens, roughly 1 in 5 doors jams partway; a jammed door
     stays blocking, shows the "FORCE" prompt, and a second trigger always
     opens it fully. No door jams twice.
-21. A closed door fully blocks sight and movement; ceilings enclose the
+22. A closed door fully blocks sight and movement; ceilings enclose the
     chamber (no seeing over walls).
-22. Corridors read as corridors: walking one takes several seconds, the walls
+23. Corridors read as corridors: walking one takes several seconds, the walls
     are close enough to feel like a passage, and its ceiling lamps form a chain
     of pools rather than one lit patch with darkness at both ends.

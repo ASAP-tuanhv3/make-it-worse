@@ -25,6 +25,7 @@ local HitCause = require(ReplicatedStorage.Source.MonsterGame.HitCause)
 local IronLungRules = require(ReplicatedStorage.Source.MonsterGame.IronLungRules)
 local MutationId = require(ReplicatedStorage.Source.MonsterGame.MutationId)
 local MutationInfo = require(ReplicatedStorage.Source.MonsterGame.MutationInfo)
+local RelayStabiliseRules = require(ReplicatedStorage.Source.MonsterGame.RelayStabiliseRules)
 local GameString = require(ReplicatedStorage.Source.MonsterGame.GameString)
 local GameTypes = require(ReplicatedStorage.Source.MonsterGame.GameTypes)
 local AttackVisualsClient = require(ReplicatedStorage.Source.MonsterGame.Client.AttackVisualsClient)
@@ -33,6 +34,7 @@ local FlashlightClient = require(ReplicatedStorage.Source.MonsterGame.Client.Fla
 local AlertEyeClient = require(ReplicatedStorage.Source.MonsterGame.Client.AlertEyeClient)
 local RelayCallClient = require(ReplicatedStorage.Source.MonsterGame.Client.RelayCallClient)
 local LockerClient = require(ReplicatedStorage.Source.MonsterGame.Client.LockerClient)
+local RelayStabiliseClient = require(ReplicatedStorage.Source.MonsterGame.Client.RelayStabiliseClient)
 local CameraDirector = require(ReplicatedStorage.Source.MonsterGame.Client.CameraDirector)
 local UIAnnouncement = require(ReplicatedStorage.Source.UI.UILayers.UIAnnouncement)
 local UIMutationVote = require(ReplicatedStorage.Source.UI.UILayers.UIMutationVote)
@@ -370,6 +372,7 @@ function MonsterGameClient.start()
 	AlertEyeClient.start()
 	RelayCallClient.start()
 	LockerClient.start()
+	RelayStabiliseClient.start()
 
 	UISurvivalHud.nextSurvivorRequested:Connect(function()
 		cycleSpectateTarget(MonsterGameClient._latestSnapshot)
@@ -391,10 +394,21 @@ function MonsterGameClient.start()
 		StaminaClient.setTouchSprintHeld(isHeld :: boolean)
 	end)
 
-	-- Relay holds: RelayCallClient draws the world-space broadcast for every
-	-- relay anyone is holding; the HUD only ever shows the local player's own.
-	RelayCallClient.holdChanged:Connect(function(progress: any, wasCompleted: any)
-		UISurvivalHud.setRelayCall(progress :: number?, wasCompleted :: boolean?)
+	-- Relays: RelayCallClient draws the world-space broadcast for every relay
+	-- anyone is working; the HUD only ever shows the local player's own dial
+	-- and charge bar. Both come off the one session signal, so the needle and
+	-- the bar can never disagree about whether a session is live.
+	RelayStabiliseClient.sessionChanged:Connect(function(state: any, wasCompleted: any)
+		if state then
+			UISurvivalHud.setRelayStabilise(state.needle, RelayStabiliseRules.isCentred(state))
+			UISurvivalHud.setRelayCall(state.progress)
+		else
+			UISurvivalHud.setRelayStabilise(nil)
+			UISurvivalHud.setRelayCall(nil, wasCompleted :: boolean?)
+		end
+	end)
+	UISurvivalHud.relayNudgeChanged:Connect(function(axis: any)
+		RelayStabiliseClient.setTouchNudge(axis :: number)
 	end)
 
 	-- Flashlight: keyboard/gamepad input lives in FlashlightClient; the HUD

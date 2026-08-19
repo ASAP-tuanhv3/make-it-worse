@@ -57,6 +57,16 @@ local RELAY_CALL_COLOR = Color3.fromRGB(
 local RELAY_CALL_TRACK_COLOR = Color3.fromRGB(48, 30, 24)
 local RELAY_CALL_HEARD_AT = 0.3 -- fraction of the hold after which the text turns to "IT HEARD YOU"
 local RELAY_CALL_LOST_SECONDS = 1.6 -- how long "YOU RANG IT FOR NOTHING" stays up
+local RELAY_DIAL_HEIGHT_PIXELS = 24
+local RELAY_DIAL_NEEDLE_WIDTH_PIXELS = 6
+local RELAY_DIAL_CAP_WIDTH_PIXELS = 54 -- key cap sitting just off each end of the bar
+local RELAY_DIAL_CAP_GAP_PIXELS = 8
+-- Warm grey, not the near-black track colour: this has to be readable at a
+-- glance while the player is looking at a doorway, not at the HUD.
+local RELAY_DIAL_HINT_COLOR = Color3.fromRGB(198, 178, 168)
+local RELAY_DIAL_BAND_COLOR = Color3.fromRGB(70, 150, 96) -- the strip that charges the relay
+local RELAY_DIAL_STEADY_COLOR = Color3.fromRGB(150, 255, 180) -- needle inside the band
+local RELAY_DIAL_SLIPPING_COLOR = Color3.fromRGB(255, 120, 90) -- needle outside it
 local HIT_TEXT_SECONDS = 2
 
 local localPlayer = Players.LocalPlayer :: Player
@@ -65,6 +75,7 @@ local UISurvivalHud = {}
 UISurvivalHud.nextSurvivorRequested = Signal.new() :: Signal.ClassType
 UISurvivalHud.sprintHoldChanged = Signal.new() :: Signal.ClassType -- (isHeld: boolean) from the touch button
 UISurvivalHud.flashlightToggleRequested = Signal.new() :: Signal.ClassType -- from the touch button
+UISurvivalHud.relayNudgeChanged = Signal.new() :: Signal.ClassType -- (axis: number, -1..1) from the touch nudge buttons
 UISurvivalHud._screenGui = nil :: ScreenGui?
 UISurvivalHud._timerLabel = nil :: TextLabel?
 UISurvivalHud._integrityIcons = {} :: { Frame }
@@ -81,6 +92,12 @@ UISurvivalHud._relayCallLabel = nil :: TextLabel?
 UISurvivalHud._relayCallTrack = nil :: Frame?
 UISurvivalHud._relayCallFill = nil :: Frame?
 UISurvivalHud._relayCallLostToken = 0 -- invalidates a pending "rang it for nothing" hide
+UISurvivalHud._relayDialTrack = nil :: Frame?
+UISurvivalHud._relayDialNeedle = nil :: Frame?
+UISurvivalHud._relayDialHint = nil :: TextLabel?
+UISurvivalHud._relayDialCapLeft = nil :: TextLabel?
+UISurvivalHud._relayDialCapRight = nil :: TextLabel?
+UISurvivalHud._relayNudgeButtons = nil :: { TextButton }?
 UISurvivalHud._flashlightButton = nil :: TextButton?
 UISurvivalHud._flashlightHintLabel = nil :: TextLabel?
 UISurvivalHud._renderConnection = nil :: RBXScriptConnection?
@@ -229,7 +246,7 @@ function UISurvivalHud.setup(parent: Instance)
 		parent = screenGui,
 		text = GameString.RelayCalling,
 		size = UDim2.fromScale(0.6, 0.05),
-		position = UDim2.fromScale(0.5, 0.78),
+		position = UDim2.fromScale(0.5, 0.7),
 		anchorPoint = Vector2.new(0.5, 0.5),
 		textColor = RELAY_CALL_COLOR,
 		font = Enum.Font.GothamBlack,
@@ -241,7 +258,7 @@ function UISurvivalHud.setup(parent: Instance)
 		name = "RelayCallTrack",
 		parent = screenGui,
 		size = UDim2.new(0.3, 0, 0, 10),
-		position = UDim2.fromScale(0.5, 0.83),
+		position = UDim2.fromScale(0.5, 0.862),
 		anchorPoint = Vector2.new(0.5, 0.5),
 		backgroundColor = RELAY_CALL_TRACK_COLOR,
 		backgroundTransparency = 0.25,
@@ -258,6 +275,132 @@ function UISurvivalHud.setup(parent: Instance)
 		backgroundColor = RELAY_CALL_COLOR,
 		cornerRadius = 5,
 	})
+
+	-- The stabilise dial, between the shout and the charge bar: the needle you
+	-- are fighting sits directly above the progress it is fighting you for.
+	-- The bar spans the needle's full -1 .. 1 range, so the band's width in
+	-- scale is exactly CentreHalfWidth.
+	local dialTrack = UIBuilder.createFrame({
+		name = "RelayDialTrack",
+		parent = screenGui,
+		size = UDim2.new(0.3, 0, 0, RELAY_DIAL_HEIGHT_PIXELS),
+		position = UDim2.fromScale(0.5, 0.78),
+		anchorPoint = Vector2.new(0.5, 0.5),
+		backgroundColor = RELAY_CALL_TRACK_COLOR,
+		backgroundTransparency = 0.25,
+		cornerRadius = 6,
+	})
+	dialTrack.Visible = false
+	UISurvivalHud._relayDialTrack = dialTrack
+
+	UIBuilder.createFrame({
+		name = "RelayDialBand",
+		parent = dialTrack,
+		size = UDim2.fromScale(GameConfig.Relay.Stabilise.CentreHalfWidth, 1),
+		position = UDim2.fromScale(0.5, 0.5),
+		anchorPoint = Vector2.new(0.5, 0.5),
+		backgroundColor = RELAY_DIAL_BAND_COLOR,
+		backgroundTransparency = 0.45,
+		cornerRadius = 6,
+	})
+
+	UISurvivalHud._relayDialNeedle = UIBuilder.createFrame({
+		name = "RelayDialNeedle",
+		parent = dialTrack,
+		size = UDim2.new(0, RELAY_DIAL_NEEDLE_WIDTH_PIXELS, 1, 0),
+		position = UDim2.fromScale(0.5, 0.5),
+		anchorPoint = Vector2.new(0.5, 0.5),
+		backgroundColor = RELAY_DIAL_STEADY_COLOR,
+		cornerRadius = 3,
+		zIndex = 3,
+	})
+
+	-- Key caps, one just off each end of the bar. The control is drawn ON the
+	-- thing it controls, so the mapping is spatial and there is nothing to read
+	-- and remember — which is what makes it survive being glanced at while the
+	-- player is actually watching a doorway. Same reason the touch pads need no
+	-- hint: the arrows ARE the control.
+	UISurvivalHud._relayDialCapLeft = UIBuilder.createLabel({
+		name = "RelayDialCapLeft",
+		parent = dialTrack,
+		text = GameString.RelayStabiliseCapLeftKeyboard,
+		size = UDim2.fromOffset(RELAY_DIAL_CAP_WIDTH_PIXELS, RELAY_DIAL_HEIGHT_PIXELS),
+		position = UDim2.new(0, -RELAY_DIAL_CAP_GAP_PIXELS, 0.5, 0),
+		anchorPoint = Vector2.new(1, 0.5),
+		textColor = RELAY_DIAL_HINT_COLOR,
+		font = Enum.Font.GothamBlack,
+		strokeColor = Color3.fromRGB(10, 10, 16),
+	})
+
+	UISurvivalHud._relayDialCapRight = UIBuilder.createLabel({
+		name = "RelayDialCapRight",
+		parent = dialTrack,
+		text = GameString.RelayStabiliseCapRightKeyboard,
+		size = UDim2.fromOffset(RELAY_DIAL_CAP_WIDTH_PIXELS, RELAY_DIAL_HEIGHT_PIXELS),
+		position = UDim2.new(1, RELAY_DIAL_CAP_GAP_PIXELS, 0.5, 0),
+		anchorPoint = Vector2.new(0, 0.5),
+		textColor = RELAY_DIAL_HINT_COLOR,
+		font = Enum.Font.GothamBlack,
+		strokeColor = Color3.fromRGB(10, 10, 16),
+	})
+
+	-- The caps carry the axis; this line only has to carry how to let go.
+	UISurvivalHud._relayDialHint = UIBuilder.createLabel({
+		name = "RelayDialHint",
+		parent = screenGui,
+		text = GameString.RelayStabiliseHintKeyboard,
+		size = UDim2.new(0.4, 0, 0, 14),
+		position = UDim2.fromScale(0.5, 0.825),
+		anchorPoint = Vector2.new(0.5, 0.5),
+		textColor = RELAY_DIAL_HINT_COLOR,
+		font = Enum.Font.GothamBold,
+		strokeColor = Color3.fromRGB(10, 10, 16),
+	})
+	;(UISurvivalHud._relayDialHint :: TextLabel).Visible = false
+
+	-- Touch nudge pads: only device where the dial has no analog input of its
+	-- own. Shown for the length of a session and hidden the rest of the time.
+	-- Kept low and at the screen edges so they clear the sprint and flashlight
+	-- buttons above them and the centred dial between them — a mistimed touch
+	-- landing on the wrong control is a lost relay.
+	if UserInputService.TouchEnabled then
+		local buttons: { TextButton } = {}
+		for _, pad in { { text = "◀", axis = -1, x = 0.03 }, { text = "▶", axis = 1, x = 0.97 } } do
+			local button = UIBuilder.createButton({
+				name = ("RelayNudge%d"):format(pad.axis),
+				parent = screenGui,
+				text = pad.text,
+				size = UDim2.fromOffset(120, 120),
+				position = UDim2.fromScale(pad.x, 0.78),
+				anchorPoint = Vector2.new(if pad.axis < 0 then 0 else 1, 0),
+				backgroundColor = SPRINT_BUTTON_COLOR,
+				backgroundTransparency = 0.25,
+				cornerRadius = 60,
+				font = Enum.Font.GothamBlack,
+			}, function()
+				-- Held, not tapped: InputBegan/InputEnded below own it
+			end)
+			button.Visible = false
+			button.InputBegan:Connect(function(input: InputObject)
+				if
+					input.UserInputType == Enum.UserInputType.Touch
+					or input.UserInputType == Enum.UserInputType.MouseButton1
+				then
+					UISurvivalHud.relayNudgeChanged:Fire(pad.axis)
+				end
+			end)
+			button.InputEnded:Connect(function(input: InputObject)
+				if
+					input.UserInputType == Enum.UserInputType.Touch
+					or input.UserInputType == Enum.UserInputType.MouseButton1
+				then
+					UISurvivalHud.relayNudgeChanged:Fire(0)
+				end
+			end)
+			table.insert(buttons, button)
+		end
+		UISurvivalHud._relayNudgeButtons = buttons
+	end
 
 	-- Sprint stamina meter (bottom center, above the mobile controls)
 	local staminaTrack = UIBuilder.createFrame({
@@ -580,11 +723,67 @@ end
 	@param isOn -- flashlight currently lit
 --]]
 --[[
-	The local player's relay hold (RelayCallClient.holdChanged).
+	The local player's live relay stabilise (RelayStabiliseClient
+	.sessionChanged): the needle, the band it has to sit in, and the touch pads
+	that drive it.
 
-	@param progress -- 0..1 through the hold, or nil the moment it ends
+	The charge bar and the shout banner are setRelayCall's job — this is only
+	the dial. Both are driven from the same signal so they can never disagree.
+
+	@param needle -- -1..1 position, or nil the moment the session ends
+	@param isCentred -- whether the needle is currently charging the relay
+]]
+function UISurvivalHud.setRelayStabilise(needle: number?, isCentred: boolean?)
+	local track = UISurvivalHud._relayDialTrack :: Frame?
+	local dialNeedle = UISurvivalHud._relayDialNeedle :: Frame?
+	local hint = UISurvivalHud._relayDialHint :: TextLabel?
+	local capLeft = UISurvivalHud._relayDialCapLeft :: TextLabel?
+	local capRight = UISurvivalHud._relayDialCapRight :: TextLabel?
+	if not track or not dialNeedle or not hint or not capLeft or not capRight then
+		return
+	end
+
+	local isLive = needle ~= nil
+	track.Visible = isLive
+	hint.Visible = isLive
+	local buttons = UISurvivalHud._relayNudgeButtons
+	if buttons then
+		for _, button in buttons do
+			button.Visible = isLive
+		end
+	end
+
+	if not needle then
+		return
+	end
+
+	-- On touch the on-screen pads ARE the control, so caps would be noise.
+	local isTouch = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+	local isGamepadOnly = UserInputService.GamepadEnabled and not UserInputService.KeyboardEnabled
+	capLeft.Visible = not isTouch
+	capRight.Visible = not isTouch
+	capLeft.Text = if isGamepadOnly
+		then GameString.RelayStabiliseCapLeftGamepad
+		else GameString.RelayStabiliseCapLeftKeyboard
+	capRight.Text = if isGamepadOnly
+		then GameString.RelayStabiliseCapRightGamepad
+		else GameString.RelayStabiliseCapRightKeyboard
+	hint.Text = if isTouch
+		then GameString.RelayStabiliseHintTouch
+		elseif isGamepadOnly then GameString.RelayStabiliseHintGamepad
+		else GameString.RelayStabiliseHintKeyboard
+	-- The needle spans -1..1 across the full width of the track.
+	dialNeedle.Position = UDim2.fromScale((needle + 1) / 2, 0.5)
+	dialNeedle.BackgroundColor3 = if isCentred then RELAY_DIAL_STEADY_COLOR else RELAY_DIAL_SLIPPING_COLOR
+end
+
+--[[
+	The local player's relay shout and charge bar (RelayStabiliseClient
+	.sessionChanged).
+
+	@param progress -- 0..1 charge on the relay, or nil the moment it ends
 	@param wasCompleted -- only meaningful when progress is nil: true if the
-	       relay was actually powered, false if the hold was let go early
+	       relay was actually powered, false if the session was given up on
 ]]
 function UISurvivalHud.setRelayCall(progress: number?, wasCompleted: boolean?)
 	local label = UISurvivalHud._relayCallLabel :: TextLabel?

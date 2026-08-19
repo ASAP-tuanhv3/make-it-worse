@@ -54,7 +54,7 @@ local GameString = {
 	ChamberDoorJammedPromptAction = "FORCE",
 	ChamberDoorJammedPromptObject = "JAMMED DOOR",
 	-- The relay prompt states the cost up front: holding it calls the monster.
-	ChamberRelayPromptAction = "HOLD TO POWER",
+	ChamberRelayPromptAction = "GRAB TO POWER",
 	ChamberRelayPromptObject = "RELAY — IT WILL HEAR YOU",
 	-- Lockers. The prompt never promises safety, because the locker cannot
 	-- know whether it was seen (design/gdd/chamber-lockers.md §3.3).
@@ -69,6 +69,16 @@ local GameString = {
 	RelayCalling = "CALLING IT HERE",
 	RelayCallHeard = "IT HEARD YOU",
 	RelayCallLost = "YOU RANG IT FOR NOTHING",
+	-- The stabilise dial (UISurvivalHud). The needle's own colour carries "you
+	-- are slipping" and the key caps on the bar carry the axis, so the hint
+	-- line below it only ever has to say how to let go.
+	RelayStabiliseCapLeftKeyboard = "A ◀",
+	RelayStabiliseCapRightKeyboard = "▶ D",
+	RelayStabiliseCapLeftGamepad = "◀",
+	RelayStabiliseCapRightGamepad = "▶",
+	RelayStabiliseHintKeyboard = "HOLD IT STEADY — E TO LET GO",
+	RelayStabiliseHintGamepad = "LEFT STICK — B TO LET GO",
+	RelayStabiliseHintTouch = "HOLD THE ARROWS TO STEADY IT",
 
 	-- Lobby
 	LobbyReadyFormat = "READY %d/%d",

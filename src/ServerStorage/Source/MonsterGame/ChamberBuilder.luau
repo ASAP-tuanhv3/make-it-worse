@@ -7,8 +7,9 @@
 	    corridor ceilings, a lamp per room/corridor slab
 	  - a sliding door with a ProximityPrompt on every doorway (slow slide,
 	    with a chance to jam partway on the first open)
-	  - wall-mounted relay buttons (red -> green), each a 3.5s hold that
-	    broadcasts a "calling it here" tell while somebody is holding it
+	  - wall-mounted relay buttons (red -> green), each grabbed with a short
+	    prompt hold and then powered by the stabilise minigame, broadcasting a
+	    "calling it here" tell for the whole session
 	  - one oversized exit door with a status light, its alcove carved into
 	    the wall, and a touch trigger just past it
 	  - spawn pads in the entrance room
@@ -386,9 +387,11 @@ local function buildRelay(
 	prompt.ObjectText = GameString.ChamberRelayPromptObject
 	prompt.MaxActivationDistance = RELAY_PROMPT_DISTANCE
 	prompt.RequiresLineOfSight = false
-	-- A relay is a commitment, not a tap: long enough to be interrupted, and
-	-- the whole time it is broadcasting (ChamberBuilder.beginRelayCall).
-	prompt.HoldDuration = GameConfig.Relay.HoldSeconds
+	-- Short on purpose: the prompt only GRABS the relay. What follows is the
+	-- stabilise minigame (RelayStabiliseClient), and that is where the time and
+	-- the broadcast live — the hold here is just long enough that you cannot
+	-- grab a relay by brushing past it.
+	prompt.HoldDuration = GameConfig.Relay.Stabilise.GrabSeconds
 	prompt.Parent = button
 
 	-- Way-finding marker: unpressed relays glow through walls; removed on press.
@@ -921,10 +924,15 @@ local function clearRelayCall(relay: RelayHandle)
 end
 
 --[[
-	Somebody started holding this relay. The hold IS the broadcast: the relay
-	goes hot, an attribute the clients watch flips on (RelayCallClient draws the
-	beacon and the floor rings from it), and a drone starts climbing in pitch
-	for exactly as long as the hold takes.
+	Somebody grabbed this relay and is now stabilising it. The session IS the
+	broadcast: the relay goes hot, an attribute the clients watch flips on
+	(RelayCallClient draws the beacon and the floor rings from it), and a drone
+	starts climbing in pitch.
+
+	The drone climbs over HoldSeconds — the best-case stabilise — and then sits
+	at the top. It is a measure of how long you have been shouting, not of how
+	close you are to done: the server never sees the needle, and a struggling
+	player should sound worse off, not better.
 
 	Ref-counted by player, so two people on one relay share one tell. Whether
 	the monster is actually called — and whether this relay has any call left in
@@ -952,8 +960,8 @@ function ChamberBuilder.beginRelayCall(relay: RelayHandle, player: Player)
 	local drone = SoundManager:PlayLocalLoop(SoundName.RelayCall, relay.button)
 	drone.PlaybackSpeed = GameConfig.Relay.CallDroneStartSpeed
 	relay.callDrone = drone
-	-- Climbs across the hold, so the pitch itself tells you how close you are
-	-- to being done — and how long you have already been shouting.
+	-- Climbs across a best-case stabilise, so the pitch tells the room how long
+	-- this relay has been shouting.
 	TweenService:Create(drone, TweenInfo.new(GameConfig.Relay.HoldSeconds, Enum.EasingStyle.Linear), {
 		PlaybackSpeed = GameConfig.Relay.CallDroneEndSpeed,
 	}):Play()

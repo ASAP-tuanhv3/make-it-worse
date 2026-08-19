@@ -1,18 +1,17 @@
 --!strict
 
 --[[
-	The "you are calling it here" tell for relay holds
+	The "you are calling it here" tell for relay stabilise sessions
 	(design/gdd/procedural-chamber.md).
 
-	Powering a relay takes a GameConfig.Relay.HoldSeconds hold, and the hold
-	broadcasts: the monster is called to that exact spot on the first frame of
-	it. This module draws what that broadcast looks like, and it draws it for
-	EVERY relay anyone is holding, not just the local player's — the whole team
-	needs to see which room just rang the bell.
+	Grabbing a relay broadcasts: the monster is called to that exact spot on the
+	first frame of the session. This module draws what that broadcast looks
+	like, and it draws it for EVERY relay anyone is working, not just the local
+	player's — the whole team needs to see which room just rang the bell.
 
 	The shared truth is one replicated attribute, Attribute.RelayCalling, set on
-	the relay's button by ChamberBuilder for as long as somebody is holding it.
-	Same model as Attribute.FlashlightOn: no remotes, and every client animates
+	the relay's button by ChamberBuilder for as long as somebody is on it. Same
+	model as Attribute.FlashlightOn: no remotes, and every client animates
 	locally instead of the server pushing part properties every frame.
 
 	Two things are drawn per live call:
@@ -20,23 +19,18 @@
 	  - rings travelling outward across the floor, one leaving on every beat,
 	    fading as they go — the broadcast made visible
 
-	Separately, the local player's own hold drives `holdChanged`, which
-	MonsterGameClient feeds to the HUD banner ("CALLING IT HERE").
+	The local player's own session — the needle, the bar, the HUD — belongs to
+	RelayStabiliseClient. This module only ever draws the world-space tell.
 --]]
 
-local Players = game:GetService("Players")
-local ProximityPromptService = game:GetService("ProximityPromptService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
 local Connections = require(ReplicatedStorage.Source.Connections)
-local Signal = require(ReplicatedStorage.Source.Signal)
 local ArenaObjectName = require(ReplicatedStorage.Source.MonsterGame.ArenaObjectName)
 local Attribute = require(ReplicatedStorage.Source.SharedConstants.Attribute)
 local GameConfig = require(ReplicatedStorage.Source.MonsterGame.GameConfig)
-
-local localPlayer = Players.LocalPlayer :: Player
 
 local FOLDER_NAME = "MonsterRelayCallVisuals"
 local FLOOR_Y = 0.08 -- rings sit just above the chamber floor slab (top at Y = 0)
@@ -54,17 +48,10 @@ type CallVisual = {
 
 local RelayCallClient = {}
 
---- (progressFraction: number?, wasCompleted: boolean?) the local player's own
---- relay hold. progressFraction is nil the moment the hold ends, and
---- wasCompleted then says whether it finished or was abandoned. Wired to the
---- HUD banner by MonsterGameClient.
-RelayCallClient.holdChanged = Signal.new() :: Signal.ClassType
-
 RelayCallClient._connections = Connections.new()
 RelayCallClient._folder = nil :: Folder?
 RelayCallClient._visuals = {} :: { [Part]: CallVisual }
 RelayCallClient._watched = {} :: { [Part]: RBXScriptConnection }
-RelayCallClient._holdStartClock = nil :: number?
 
 local function toColor3(rgb: { number }): Color3
 	return Color3.fromRGB(rgb[1], rgb[2], rgb[3])
@@ -224,16 +211,6 @@ local function isRelayButton(instance: Instance): boolean
 	return instance:IsA("Part") and instance.Name == ArenaObjectName.ChamberRelayButton
 end
 
---- True while the local player is holding a relay, with how far through the
---- hold they are. Nil when they are not holding one.
-function RelayCallClient.getHoldProgress(): number?
-	local startClock = RelayCallClient._holdStartClock
-	if not startClock then
-		return nil
-	end
-	return math.clamp((os.clock() - startClock) / GameConfig.Relay.HoldSeconds, 0, 1)
-end
-
 function RelayCallClient.start()
 	for _, descendant in Workspace:GetDescendants() do
 		if isRelayButton(descendant) then
@@ -252,32 +229,6 @@ function RelayCallClient.start()
 		end
 	end))
 
-	-- The local player's own hold, for the HUD banner. On the client these
-	-- events only fire for prompts this player is holding, so no filtering by
-	-- player is needed — only by "is this a relay".
-	RelayCallClient._connections:add(
-		ProximityPromptService.PromptButtonHoldBegan:Connect(function(prompt: ProximityPrompt, player: Player)
-			if player ~= localPlayer or not isRelayButton(prompt.Parent :: Instance) then
-				return
-			end
-			RelayCallClient._holdStartClock = os.clock()
-			RelayCallClient.holdChanged:Fire(0)
-		end)
-	)
-	RelayCallClient._connections:add(
-		ProximityPromptService.PromptButtonHoldEnded:Connect(function(prompt: ProximityPrompt, player: Player)
-			if player ~= localPlayer or not isRelayButton(prompt.Parent :: Instance) then
-				return
-			end
-			-- Roblox fires this on release AND after a completed hold, so the
-			-- elapsed time is what separates "powered it" from "rang it for
-			-- nothing".
-			local progress = RelayCallClient.getHoldProgress()
-			RelayCallClient._holdStartClock = nil
-			RelayCallClient.holdChanged:Fire(nil, progress ~= nil and progress >= 1)
-		end)
-	)
-
 	RelayCallClient._connections:add(RunService.RenderStepped:Connect(function()
 		for button, visual in RelayCallClient._visuals do
 			if button.Parent then
@@ -285,9 +236,6 @@ function RelayCallClient.start()
 			else
 				destroyVisual(button)
 			end
-		end
-		if RelayCallClient._holdStartClock then
-			RelayCallClient.holdChanged:Fire(RelayCallClient.getHoldProgress())
 		end
 	end))
 end
@@ -297,7 +245,6 @@ function RelayCallClient.stop()
 	for button in RelayCallClient._watched do
 		forgetButton(button)
 	end
-	RelayCallClient._holdStartClock = nil
 	local folder = RelayCallClient._folder
 	if folder then
 		folder:Destroy()

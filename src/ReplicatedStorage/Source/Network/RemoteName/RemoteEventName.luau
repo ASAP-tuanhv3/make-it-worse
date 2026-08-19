@@ -24,6 +24,7 @@ export type EnumType =
 	| "SetFlashlightOn"
 	| "MonsterScream"
 	| "RequestLeaveLocker"
+	| "RelayStabiliseEnded"
 
 local RemoteEventName = {
 	PlayerDataLoaded = "PlayerDataLoaded" :: "PlayerDataLoaded",
@@ -38,6 +39,7 @@ local RemoteEventName = {
 	SetFlashlightOn = "SetFlashlightOn" :: "SetFlashlightOn", -- client -> server: my flashlight is on/off (server republishes via a character attribute)
 	MonsterScream = "MonsterScream" :: "MonsterScream", -- server -> all: Iron Lung screamed (origin, radius, drain) — each client drains its own stamina
 	RequestLeaveLocker = "RequestLeaveLocker" :: "RequestLeaveLocker", -- client -> server: get me out of the locker I am hiding in (also the bail-out during a rattle)
+	RelayStabiliseEnded = "RelayStabiliseEnded" :: "RelayStabiliseEnded", -- client -> server: my relay stabilise finished (button, didComplete); the server re-checks range and elapsed time before powering anything
 }
 
 return RemoteEventName
