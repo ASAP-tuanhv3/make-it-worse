@@ -49,7 +49,7 @@ local function onPlayerAdded(player: Player)
 	--   MyGameplayServer.createPlayerData(player)
 
 	FtueManagerServer.onPlayerAdded(player)
-	CharacterSpawner.startRespawnLoop(player)
+	CharacterSpawner.startRespawnLoopAsync(player)
 end
 
 safePlayerAdded(onPlayerAdded)

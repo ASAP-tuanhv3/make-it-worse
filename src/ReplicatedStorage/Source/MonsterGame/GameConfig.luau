@@ -32,6 +32,15 @@ local GameConfig = {
 		HitProtectionSeconds = 1.25, -- protection window after any valid hit
 		FallYThreshold = -12, -- below this world Y the player has fallen out of the lab
 
+		-- Area transitions (lobby <-> chamber <-> arena). Every destination is
+		-- built on the server in the same frame the characters are moved into it,
+		-- and the place runs with StreamingEnabled. A client owns its own
+		-- character's physics, so it can arrive before the floor has replicated
+		-- to it and simulate a fall through the void. Both knobs close that
+		-- window; see ServerStorage/Source/MonsterGame/SpawnTeleport.
+		SpawnStreamTimeoutSeconds = 3, -- longest wait for a client to stream the destination before moving it anyway; safe 1-5
+		SpawnServerOwnershipSeconds = 1, -- server keeps simulating the character this long after a move, so a client still missing the floor cannot fall through it; safe 0.5-3
+
 		-- Knockback on a landed hit: the player is launched away from the hit's
 		-- source point (monster body, bomb marker, laser eye, dash lane).
 		-- Falling out of the lab has no source point and never flings.

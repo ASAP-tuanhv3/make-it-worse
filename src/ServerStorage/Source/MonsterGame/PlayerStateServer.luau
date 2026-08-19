@@ -37,6 +37,7 @@ local HitCause = require(ReplicatedStorage.Source.MonsterGame.HitCause)
 local computeFlingVelocity = require(ReplicatedStorage.Source.MonsterGame.computeFlingVelocity)
 local GameTypes = require(ReplicatedStorage.Source.MonsterGame.GameTypes)
 local ArenaBuilder = require(ServerStorage.Source.MonsterGame.ArenaBuilder)
+local ChamberBuilder = require(ServerStorage.Source.MonsterGame.ChamberBuilder)
 
 local CHARACTER_COLLISION_GROUP = "MonsterGameCharacters"
 
@@ -82,6 +83,16 @@ local function getHumanoidRootPart(player: Player): BasePart?
 		return rootPart
 	end
 	return nil
+end
+
+--- Where a fallen player is put back down. A chamber run has to return them
+--- to the chamber they fell out of: sending them to the arena strands them
+--- there for the rest of that chamber, away from the relays and the exit.
+local function getRecoveryCFrame(): CFrame
+	if ChamberBuilder.isBuilt() then
+		return ChamberBuilder.getNextSpawnCFrame()
+	end
+	return ArenaBuilder.getNextSpawnCFrame()
 end
 
 local function getHumanoid(player: Player): Humanoid?
@@ -134,7 +145,7 @@ function PlayerStateServer.start()
 				local record = getOrCreateRecord(player)
 				if record.capturedByCause == nil then
 					rootPart.AssemblyLinearVelocity = Vector3.zero
-					rootPart.CFrame = ArenaBuilder.getNextSpawnCFrame()
+					rootPart.CFrame = getRecoveryCFrame()
 					PlayerStateServer.applyHit(player, HitCause.Fall)
 				end
 			end

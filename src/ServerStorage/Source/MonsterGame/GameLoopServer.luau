@@ -46,6 +46,7 @@ local LobbyBuilder = require(ServerStorage.Source.MonsterGame.LobbyBuilder)
 local LobbyServer = require(ServerStorage.Source.MonsterGame.LobbyServer)
 local MonsterRig = require(ServerStorage.Source.MonsterGame.MonsterRig)
 local PlayerStateServer = require(ServerStorage.Source.MonsterGame.PlayerStateServer)
+local SpawnTeleport = require(ServerStorage.Source.MonsterGame.SpawnTeleport)
 local VoteServer = require(ServerStorage.Source.MonsterGame.VoteServer)
 local LaserEyeAttack = require(ServerStorage.Source.MonsterGame.Attacks.LaserEyeAttack)
 local RocketLegsAttack = require(ServerStorage.Source.MonsterGame.Attacks.RocketLegsAttack)
@@ -164,16 +165,6 @@ end
 
 local function anyPlayersPresent(): boolean
 	return #Players:GetPlayers() > 0
-end
-
--- Pivots every loaded character to the given area's next spawn pad
-local function teleportAllCharacters(getNextSpawnCFrame: () -> CFrame)
-	for _, player in Players:GetPlayers() do
-		local character = player.Character
-		if character and character:FindFirstChild("HumanoidRootPart") then
-			character:PivotTo(getNextSpawnCFrame())
-		end
-	end
 end
 
 local function contributorNamesFromUserIds(userIds: { number }): { string }
@@ -397,7 +388,7 @@ local function runChamberArcAsync(): boolean
 		else
 			broadcastSnapshot() -- same phase; pushes the new chamber's state
 		end
-		teleportAllCharacters(ChamberBuilder.getNextSpawnCFrame)
+		SpawnTeleport.moveAllAsync(ChamberBuilder.getNextSpawnCFrame)
 		task.wait(GameConfig.Chamber.EntryBeatSeconds)
 
 		-- Vote a new part onto the dormant monster. A fresh ballot is drawn per
@@ -438,7 +429,7 @@ local function runChamberArcAsync(): boolean
 	allCapturedConnection:Disconnect()
 	SoundManager:StopMainSound()
 	PlayerStateServer.releaseAndRestoreAll()
-	teleportAllCharacters(LobbyBuilder.getNextSpawnCFrame)
+	SpawnTeleport.moveAllAsync(LobbyBuilder.getNextSpawnCFrame)
 	showResult(runCleared)
 	return true
 end
@@ -532,7 +523,7 @@ function GameLoopServer.start()
 	task.spawn(function()
 		while true do
 			setPhase(GamePhase.Waiting, 0)
-			teleportAllCharacters(LobbyBuilder.getNextSpawnCFrame)
+			SpawnTeleport.moveAllAsync(LobbyBuilder.getNextSpawnCFrame)
 			LobbyServer.waitForStartAsync()
 
 			if GameConfig.Run.UseChamberPrototype then
@@ -541,7 +532,7 @@ function GameLoopServer.start()
 					GameLoopServer._playAgainRequested:Wait()
 				end
 			else
-				teleportAllCharacters(ArenaBuilder.getNextSpawnCFrame)
+				SpawnTeleport.moveAllAsync(ArenaBuilder.getNextSpawnCFrame)
 				local runCompleted = runOnceAsync()
 				if runCompleted and anyPlayersPresent() then
 					GameLoopServer._playAgainRequested:Wait()
